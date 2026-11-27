@@ -207,7 +207,6 @@ export async function providerBinding(
   root: string,
   work: string,
   home: string,
-  normalName: string,
   bearer: string,
 ) {
   const file = join(root, "config/candidate.private.json");
@@ -217,7 +216,13 @@ export async function providerBinding(
   const saved = provided
     ? candidateSchema.parse(JSON.parse(provided))
     : undefined;
-  const name = saved?.project ?? normalName;
+  const name =
+    saved?.project ??
+    shortName.parse(
+      JSON.parse(
+        await readFile(join(root, "config/production.example.json"), "utf8"),
+      ).project,
+    );
   const base = "https://api.hetzner.cloud/v1/servers";
   const server = saved
     ? z
@@ -287,11 +292,17 @@ export async function providerBinding(
   ]
     .filter((key): key is string => !!key)
     .map(ed25519);
-  if (!keys[0] || new Set(keys).size !== 1)
+  if (!keys[0])
     throw new BootstrapError(
-      "The existing VM has no matching machine-attested SSH host key.",
+      "Enroll the console-verified Ed25519 host key as FV_SSH_HOST_PUBLIC_KEY.",
     );
+  if (new Set(keys).size !== 1)
+    throw new BootstrapError("Trusted SSH host key sources disagree.");
   await publish(pinFile, json({ ...binding, project: name, key: keys[0] }));
+  await publish(
+    join(home, "bootstrap-known_hosts"),
+    `${binding.ipv4} ${keys[0]}\n`,
+  );
   return {
     project: name,
     provider: { ...candidate.provider, image: audit.image },

@@ -4,9 +4,19 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const [action = "prepare", ...extra] = process.argv.slice(2);
-if (extra.length || !["preflight", "init", "prepare", "apply"].includes(action)) {
+if (
+  extra.length ||
+  ![
+    "preflight",
+    "init",
+    "ssh-pin",
+    "prepare",
+    "apply",
+    "apply-runtime",
+  ].includes(action)
+) {
   console.error(
-    "Usage: npm run production:bootstrap -- preflight|init|prepare|apply",
+    "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|prepare|apply|apply-runtime",
   );
   process.exit(2);
 }

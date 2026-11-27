@@ -232,11 +232,13 @@ async function publicRuntime(p: Production) {
   }
 }
 
-export async function deploy(p: Production) {
-  const frontend = await stage(
-    "The production frontend checkout or dependencies could not be verified.",
-    () => frontendSource(p.home),
-  );
+export async function deploy(p: Production, runtimeOnly = false) {
+  const frontend = runtimeOnly
+    ? undefined
+    : await stage(
+        "The production frontend checkout or dependencies could not be verified.",
+        () => frontendSource(p.home),
+      );
   await stage("Signed workstation release build or verification failed.", () =>
     build(p),
   );
@@ -350,7 +352,8 @@ export async function deploy(p: Production) {
         public_inbound_closed: z.literal(true),
       })
       .parse(JSON.parse(await provision("status")));
-  const pages = (action: string) =>
+  type Frontend = Awaited<ReturnType<typeof frontendSource>>;
+  const pages = (action: string, frontend: Frontend) =>
     node(
       "frontend-production",
       [
@@ -387,7 +390,7 @@ export async function deploy(p: Production) {
       ]),
     ),
   });
-  const desired = (manifest: typeof p.manifest) => {
+  const desired = (manifest: typeof p.manifest, frontend: Frontend) => {
     const state = runtimeState(manifest);
     return json({
       runtime: state.runtime,
@@ -395,13 +398,16 @@ export async function deploy(p: Production) {
       settings: state.settings,
     });
   };
-  const publishPages = async (manifest: typeof p.manifest) => {
+  const publishPages = async (
+    manifest: typeof p.manifest,
+    frontend: Frontend,
+  ) => {
     for (const action of ["provision", "deploy", "verify"]) {
       await stage("Founder Village Pages " + action + " failed.", () =>
-        pages(action),
+        pages(action, frontend),
       );
     }
-    await publish(receipt, desired(manifest), true);
+    await publish(receipt, desired(manifest, frontend), true);
     console.log(
       "Verified production Pages deployment and registered frontend origins.",
     );
@@ -409,9 +415,10 @@ export async function deploy(p: Production) {
   try {
     await publish(file, json(p.manifest));
     const pagesCurrent =
+      frontend &&
       p.sealed &&
       (await exists(receipt)) &&
-      (await privateText(receipt)) === desired(p.manifest);
+      (await privateText(receipt)) === desired(p.manifest, frontend);
     const runtimeCurrent =
       p.sealed &&
       (await exists(runtimeReceipt)) &&
@@ -440,9 +447,13 @@ export async function deploy(p: Production) {
             installBackupSchedule,
           );
         }
+        if (!frontend) {
+          console.log("Verified the existing runtime deployment.");
+          return false;
+        }
         if (pagesCurrent) {
           try {
-            await pages("verify");
+            await pages("verify", frontend);
             console.log("Verified the existing runtime and Pages deployment.");
             return false;
           } catch {
@@ -451,7 +462,7 @@ export async function deploy(p: Production) {
             );
           }
         }
-        await publishPages(p.manifest);
+        await publishPages(p.manifest, frontend);
         return false;
       }
     }
@@ -618,7 +629,7 @@ export async function deploy(p: Production) {
         "Workstation backup schedule installation failed.",
         installBackupSchedule,
       );
-    await publishPages(live);
+    if (frontend) await publishPages(live, frontend);
     return json(p.manifest) !== json(live);
   } finally {
     await rm(temp, { recursive: true, force: true });

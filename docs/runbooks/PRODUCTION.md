@@ -22,6 +22,8 @@ Run this command on the trusted release workstation or its deployment runner wit
 npm run --silent production:bootstrap -- preflight && npm run production:bootstrap -- apply
 ~~~
 
+For a Hetzner runtime release, use `npm run production:bootstrap -- apply-runtime`. This runs the signed installation, backup and restore, Tunnel, serving revision and firewall checks. The `apply` command also publishes and verifies Pages.
+
 The preflight reports missing or unreadable machine credentials by name and exits with status 1 when the projection is incomplete. It uses the deployer's credential resolver, syncs the selected Vaultwarden collection when configured, and counts grants that a delegated Cloudflare issuer can provide. Use `prepare` for live account, project and sign-in provider checks. Bootstrap reports the selected backup mode.
 
 ### Resume a release blocked at preflight

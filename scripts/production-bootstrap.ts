@@ -44,6 +44,19 @@ import { issueGrants } from "./production/authority.ts";
 import { openProductionVault } from "./production/vaultwarden.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+
+async function bindVm(rootDir: string, home: string, work: string) {
+  const bearer = await credential("FV_HCLOUD_TOKEN");
+  if (!bearer)
+    throw new BootstrapError(
+      "The runner has no Founder Village Hetzner project grant (FV_HCLOUD_TOKEN).",
+    );
+  return stage(
+    "Hetzner candidate identity or dedicated-project audit failed.",
+    () => providerBinding(rootDir, work, home, bearer),
+  );
+}
+
 export async function prepare(
   rootDir: string,
   home: string,
@@ -55,7 +68,6 @@ export async function prepare(
     await readFile(join(rootDir, "config/production.example.json"), "utf8"),
   ) as {
     environment: "production";
-    project: string;
     api_domain: string;
     admin_domain: string;
     vaultwarden_domain?: string;
@@ -73,15 +85,7 @@ export async function prepare(
       rto_seconds: number;
     };
   };
-  const bearer = await credential("FV_HCLOUD_TOKEN");
-  if (!bearer)
-    throw new BootstrapError(
-      "The runner has no Founder Village Hetzner project grant (FV_HCLOUD_TOKEN).",
-    );
-  const server = await stage(
-    "Hetzner candidate identity or dedicated-project audit failed.",
-    () => providerBinding(rootDir, work, home, template.project, bearer),
-  );
+  const server = await bindVm(rootDir, home, work);
   const issuer = await credential("FV_CF_TOKEN_ISSUER");
   const issued = issuer
     ? await stage(
@@ -270,15 +274,22 @@ async function main() {
   const action = process.argv[2] ?? "prepare";
   if (
     process.argv.length > 3 ||
-    !["preflight", "init", "prepare", "apply"].includes(action)
+    ![
+      "preflight",
+      "init",
+      "ssh-pin",
+      "prepare",
+      "apply",
+      "apply-runtime",
+    ].includes(action)
   )
     throw new BootstrapError(
-      "Usage: npm run production:bootstrap -- preflight|init|prepare|apply",
+      "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|prepare|apply|apply-runtime",
     );
   const vault = await openProductionVault();
   const stored = vault && (await vault.read()).values;
   useVaultwardenBindings(stored ?? new Map());
-  if (action !== "init") {
+  if (action !== "init" && action !== "ssh-pin") {
     const report = await credentialPreflight();
     if (action === "preflight" || !report.credentialProjectionComplete) {
       process.stdout.write(
@@ -292,7 +303,7 @@ async function main() {
     }
   }
   process.chdir(root);
-  if (action === "prepare" || action === "apply")
+  if (action !== "init")
     await stage("Could not build the workstation release CLI.", () =>
       runQuiet(
         "cargo",
@@ -308,27 +319,35 @@ async function main() {
     "Another production bootstrap holds the workstation lock.",
   );
   try {
+    const withWork = async <T>(operation: (work: string) => Promise<T>) => {
+      const work = await mkdtemp(join(home, ".prepare-"));
+      try {
+        return await operation(work);
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+    };
+    if (action === "ssh-pin") {
+      await withWork((work) => bindVm(root, home, work));
+      console.log("Hetzner target audited and direct SSH host key pinned.");
+      return;
+    }
     const keys = await stage("Workstation identity enrollment failed.", () =>
       identities(home),
     );
     console.log("Production workstation identities ready.");
     if (action === "init") return;
     await privateDirectory(join(home, "releases"));
-    const prepareGeneration = async (issue: boolean) => {
-      const work = await mkdtemp(join(home, ".prepare-"));
-      try {
-        return await prepare(root, home, work, keys, issue);
-      } finally {
-        await rm(work, { recursive: true, force: true });
-      }
-    };
-    const prepared = await prepareGeneration(action === "apply");
+    const prepareGeneration = (issue: boolean) =>
+      withWork((work) => prepare(root, home, work, keys, issue));
+    const applying = action === "apply" || action === "apply-runtime";
+    const prepared = await prepareGeneration(applying);
     console.log(
       "Verified production inputs available in FV_PRODUCTION_HOME/current.",
     );
     // Rediscover the Access audience and sealed firewall before publishing their
     // final generation. Previously published configurations stay immutable.
-    if (action === "apply" && (await deploy(prepared)))
+    if (applying && (await deploy(prepared, action === "apply-runtime")))
       await prepareGeneration(false);
   } finally {
     db.close();

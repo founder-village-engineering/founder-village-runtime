@@ -46,6 +46,17 @@ For a **new allocation**, omit `existing_server`, configure `provider.ssh_key_id
 
 Read the host's Ed25519 public key in the Hetzner Console using `cat /etc/ssh/ssh_host_ed25519_key.pub`. Put the verified address and key in a dedicated private `known_hosts` file. Keep the provider console open until operator SSH and sudo have been verified.
 
+For the production workstation, enroll the console-verified public key as `FV_SSH_HOST_PUBLIC_KEY` in the Founder Village Vaultwarden bindings or the protected runner mount. The `ssh-pin` action uses the existing Hetzner project grant to audit the bound VM and write the private direct SSH pin. It can run before the Cloudflare and OIDC bindings are available. It also accepts the authenticated host key labels installed by the trusted VM factory.
+
+```sh
+npm run production:bootstrap -- ssh-pin
+founder-village-01 'hostname -s && sudo -n true'
+```
+
+Run the shortcut in a new zprofile terminal. On an existing VM with authorized initial root access, use `FOUNDER_VILLAGE_SSH_USER=root founder-village-01 hostname -s` to check the trusted session. The unattended installer uses `FV_INITIAL_ROOT_SSH_KEY` from a protected runner credential if it needs to enroll the `fv` identity. For updates after public SSH is closed, use the verified Tunnel route.
+
+The guest's short hostname must match `project` in the private manifest. If the server was renamed in Hetzner before first enrollment, check the pinned guest and set its hostname from the authenticated root session with `hostnamectl set-hostname` and the pinned project name. [Hetzner server names and hostnames](https://docs.hetzner.com/cloud/servers/faq/)
+
 Build the signed bundle on the operator workstation for the architecture in the private provider manifest. The CX23 uses Linux AMD64. Copy the bootstrap example to mode-0600 `config/bootstrap.private.json`. Set `releaseDirectory`, the independent `allowedSigners` file, the manifest and the SSH paths. [Workstation build and signing](DEPLOYMENT.md) · [Bootstrap example](../../config/bootstrap.example.json)
 
 ```sh

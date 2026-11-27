@@ -127,7 +127,7 @@ test("prepare and apply stop at the shared preflight before building or enrollin
   await mkdir(credentials, { mode: 0o700 });
   const issuer = randomUUID();
   await publish(join(credentials, "FV_CF_TOKEN_ISSUER"), issuer);
-  for (const action of ["prepare", "apply"]) {
+  for (const action of ["prepare", "apply", "apply-runtime"]) {
     const result = spawnSync(
       process.execPath,
       ["scripts/production-entry.ts", action],
@@ -418,10 +418,11 @@ test("A machine generates a complete private production profile and reuses trust
   );
   const hostKey = join(temp, "host");
   await run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", hostKey]);
-  const raw = Buffer.from(
-    (await readFile(hostKey + ".pub", "utf8")).split(" ")[1]!,
-    "base64",
-  )
+  const hostPublic = (await readFile(hostKey + ".pub", "utf8"))
+    .split(" ")
+    .slice(0, 2)
+    .join(" ");
+  const raw = Buffer.from(hostPublic.split(" ")[1]!, "base64")
     .subarray(19)
     .toString("hex");
   const cfAccount = "a".repeat(32);
@@ -578,6 +579,8 @@ test("A machine generates a complete private production profile and reuses trust
     prepare(checkout, home, await mkdtemp(join(home, ".test-")), keys);
   const first = await prepareOnce(),
     generation = await readlink(join(home, "current"));
+  const bootstrapPin = join(home, "bootstrap-known_hosts");
+  assert.equal(await privateText(bootstrapPin), `192.0.2.5 ${hostPublic}\n`);
   assert.deepEqual(first.manifest.ssh_cidrs, ["192.0.2.20/32"]);
   assert.equal(first.manifest.cloudflare.account_id, cfAccount);
   assert.equal(first.manifest.backup.mode, "workstation");
@@ -655,8 +658,17 @@ test("A machine generates a complete private production profile and reuses trust
     (await operations()).slice(before.length),
     "cf verify\ntunnel ssh\npublic api\nworkstation restore\nbackup schedule\npages verify\n",
   );
+  const beforeRuntimeOnly = await operations();
+  const pagesReceipt = await privateText(join(home, "deployment.json"));
+  await deploy(await prepareOnce(), true);
+  assert.equal(
+    (await operations()).slice(beforeRuntimeOnly.length),
+    "cf verify\ntunnel ssh\npublic api\nworkstation restore\nbackup schedule\n",
+  );
+  assert.equal(await privateText(join(home, "deployment.json")), pagesReceipt);
   await publish(join(creds, "FV_SSH_HOST_PUBLIC_KEY"), keys.operatorPublic);
   await assert.rejects(prepareOnce, /host key/);
+  assert.equal(await privateText(bootstrapPin), `192.0.2.5 ${hostPublic}\n`);
   await chmod(join(creds, "FV_HCLOUD_TOKEN"), 0o644);
   await assert.rejects(prepareOnce, /unsafe owner/);
   await symlink(keys.operator, join(temp, "linked-key"));
