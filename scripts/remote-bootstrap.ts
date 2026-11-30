@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -112,12 +112,35 @@ async function main() {
     provider.existing_server?.ipv4,
     cloudflare?.ssh_domain,
   );
+  const sealedStage =
+    staging &&
+    args.host === cloudflare?.ssh_domain &&
+    args.host !== provider.existing_server?.ipv4;
+  let masterDir: string | undefined;
+  // A short path fits the Unix socket limit on both workstation platforms.
+  // mkdtemp creates the per-attempt directory with mode 0700.
+  function transferOptions() {
+    if (!masterDir) return sshOptions;
+    return [
+      ...sshOptions,
+      "-C",
+      "-S",
+      path.join(masterDir, "c"),
+      "-o",
+      "ControlMaster=auto",
+      "-o",
+      "ControlPersist=60",
+    ];
+  }
   async function ssh(
     user: "fv" | "root",
     command: string,
     timeout: number,
     input?: Buffer | Readable,
-    compress = false,
+    {
+      compress = false,
+      independent = false,
+    }: { compress?: boolean; independent?: boolean } = {},
   ) {
     const identity =
       user === "root"
@@ -126,8 +149,10 @@ async function main() {
     const running = exec(
       "ssh",
       [
-        ...sshOptions,
-        ...(compress ? ["-C"] : []),
+        ...(independent && sealedStage
+          ? [...sshOptions, "-S", "none", "-o", "ControlMaster=no"]
+          : transferOptions()),
+        ...(compress && !masterDir ? ["-C"] : []),
         ...(identity ? ["-i", path.resolve(identity)] : []),
         "-l",
         user,
@@ -266,6 +291,8 @@ async function main() {
         ].join("\n"),
       ),
       1_800_000,
+      undefined,
+      { independent: true },
     );
     if (checked !== manifestHash)
       throw new Error("Staged release proof failed.");
@@ -370,7 +397,7 @@ async function main() {
     // Keep the known-host pin, route and identity for the actual rsync session.
     const transport = [
       "ssh",
-      ...sshOptions,
+      ...transferOptions(),
       ...(args.identityFile ? ["-i", path.resolve(args.identityFile)] : []),
       "-l",
       "fv",
@@ -471,7 +498,9 @@ async function main() {
       throw new Error("The retained basis differs from its staging receipt.");
     const previousCache = "/opt/.fv-staged-" + basis.revision;
     const remote = (cmd: string, data?: Readable | Buffer) =>
-      ssh("fv", elevated(cmd), uploadTimeout, data, data instanceof Readable);
+      ssh("fv", elevated(cmd), uploadTimeout, data, {
+        compress: data instanceof Readable,
+      });
     const found = await remote(
       [
         preflight,
@@ -513,6 +542,7 @@ async function main() {
     });
   }
   try {
+    if (sealedStage) masterDir = await mkdtemp("/tmp/fv-ssh-");
     const clearRanges = await parallelUpload();
     const reused = Boolean(clearRanges) || (await deltaUpload());
     for (const name of hashes.keys()) {
@@ -532,7 +562,7 @@ async function main() {
           elevated(`umask 077; cat > ${temporary}/${name}`),
           uploadTimeout,
           bytes.get(name) ?? createReadStream(paths.get(name)!),
-          name === "source.tar" || name === "runtime.tar",
+          { compress: name === "source.tar" || name === "runtime.tar" },
         );
       }
     }
@@ -595,6 +625,27 @@ async function main() {
         "Host cleanup failed. Remove the protected bootstrap staging directory through the operator session.",
       );
     });
+    if (masterDir) {
+      const close = exec(
+        "ssh",
+        [
+          ...sshOptions,
+          "-S",
+          path.join(masterDir, "c"),
+          "-O",
+          "exit",
+          "-l",
+          "fv",
+          "--",
+          args.host,
+        ],
+        { timeout: 5000 },
+      );
+      close.child.stdin?.end();
+      // The idle master may already have exited after a lost connection.
+      await close.catch(() => {});
+      await rm(masterDir, { recursive: true, force: true });
+    }
   }
   console.log(
     `Verified Linux ${arch} runtime ${metadata.revision} available for protected promotion.`,

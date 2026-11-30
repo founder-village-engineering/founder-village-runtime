@@ -12,9 +12,10 @@ import {
   chmod,
   symlink,
   realpath,
+  lstat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const run = promisify(execFile);
@@ -43,6 +44,10 @@ test("bootstrap authenticates independent signer and console pins before sending
       "set -eu",
       "for arg do command=$arg; done",
       'printf "%s\\n" "$*" >> "$SYNTHETIC_ROOT/calls"',
+      'kind=other; case "$command" in *"bundle-verify-upload"*"mv -T "*) kind=publish;; *"bundle-verify-upload"*) kind=readback;; *"cat > /opt/.fv-bootstrap."*) kind=upload;; esac',
+      'opts=; prev=; socket=; for arg do case "$arg" in "sudo -n "*) break;; esac; if test "$prev" = -S; then socket=$arg; fi; opts="$opts $arg"; prev=$arg; done',
+      'if test -n "$socket" && test "$socket" != none; then dir=${socket%/*}; test ! -L "$dir"; test "$(ls -ld "$dir" | cut -c1-10)" = drwx------; fi',
+      'printf "%s\\t%s\\n" "$kind" "$opts" >> "$SYNTHETIC_ROOT/channels"',
       'case "$command" in',
       '*"echo ready"*) if test -f "$SYNTHETIC_ROOT/resume"; then echo ready; else echo unavailable; fi;;',
       '*"cp --reflink=auto -- image.tar"*) test ! -f "$SYNTHETIC_ROOT/refuse-resume-hash";;',
@@ -144,6 +149,7 @@ test("bootstrap authenticates independent signer and console pins before sending
   ]);
   const options = {
     host,
+    identityFile: key,
     knownHosts: kh,
     config: project,
     allowedSigners: signers,
@@ -224,6 +230,7 @@ test("bootstrap authenticates independent signer and console pins before sending
   await assert.rejects(readFile(join(root, "received/runtime.json")));
   const initial = await readFile(join(root, "calls"), "utf8");
   assert(initial.includes("mv -T") && initial.includes("flock -x"));
+  assert(!initial.includes("ControlMaster=auto"));
   assert(!/host apply|systemctl|release stage|runtime\.json/.test(initial));
   assert(
     initial.indexOf("sha256sum --check --status") <
@@ -257,10 +264,72 @@ test("bootstrap authenticates independent signer and console pins before sending
       captured.includes("ProxyCommand=cloudflared access ssh --hostname %h"),
     );
     assert(captured.includes("-l fv ssh.example.test"));
+    assert(!captured.includes("ControlMaster=auto"));
+    assert(
+      captured.includes("-S none") && captured.includes("ControlMaster=no"),
+    );
     await assert.rejects(
       invoke({ ...staged, ...mode, host: "unbound.example.test" }),
     );
     assert.equal(await readFile(join(root, "calls"), "utf8"), captured);
+  }
+  for (const failReadback of [false, true]) {
+    await rm(join(root, "cached"));
+    await writeFile(join(root, "channels"), "");
+    if (failReadback) {
+      for (const flag of ["resume", "retry", "refuse-cache"])
+        await writeFile(join(root, flag), "");
+    }
+    const fresh = invoke({ ...staged, host: "ssh.example.test" });
+    if (failReadback) await assert.rejects(fresh, /verify the private cache/);
+    else
+      assert.equal(JSON.parse((await fresh).stdout).revision, release.revision);
+    const channels = (await readFile(join(root, "channels"), "utf8"))
+      .trim()
+      .split("\n");
+    const uploads = channels.filter((row) => row.startsWith("upload\t"));
+    assert(uploads.length >= 6);
+    const socket = uploads[0]!.match(/ -S (\S+\/fv-ssh-[^ /]+\/c)(?: |$)/)?.[1];
+    assert(socket, "expected a private per-run SSH control socket");
+    for (const row of uploads) {
+      for (const value of [
+        "-S " + socket,
+        "ControlMaster=auto",
+        "ControlPersist=60",
+        "StrictHostKeyChecking=yes",
+        "HostKeyAlgorithms=ssh-ed25519",
+        'UserKnownHostsFile="' + kh + '"',
+        "-i " + key,
+        "ProxyCommand=cloudflared access ssh --hostname %h",
+        "-l fv ssh.example.test",
+      ])
+        assert(row.includes(value), value);
+    }
+    const readbacks = channels.filter((row) => row.startsWith("readback\t"));
+    assert.equal(readbacks.length, 1);
+    assert(
+      readbacks[0]!.includes("-S none") &&
+        readbacks[0]!.includes("ControlMaster=no"),
+    );
+    assert(!readbacks[0]!.includes(socket));
+    assert(
+      channels.some(
+        (row) => row.includes("-O exit") && row.includes("-S " + socket),
+      ),
+    );
+    await assert.rejects(lstat(dirname(socket)), { code: "ENOENT" });
+    if (failReadback) {
+      const fallback = await readFile(join(root, "rsync-calls"), "utf8");
+      assert(
+        fallback.includes(socket) && fallback.includes("ControlMaster=auto"),
+      );
+      assert(
+        fallback.includes("ControlPersist=60") &&
+          fallback.includes("StrictHostKeyChecking=yes"),
+      );
+      for (const name of ["rsync-calls", "resume", "retry", "refuse-cache"])
+        await rm(join(root, name));
+    }
   }
   await writeFile(
     join(root, "refuse-cache"),
