@@ -28,7 +28,9 @@ grep -Fxq 'permitrootlogin no' <<< "$effective"
 grep -Fxq 'passwordauthentication no' <<< "$effective"
 grep -Fxq 'kbdinteractiveauthentication no' <<< "$effective"
 systemctl reload ssh
-systemctl enable --now apt-daily.timer apt-daily-upgrade.timer systemd-timesyncd
+systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+timedatectl set-ntp true
+[[ $(timedatectl show --property=NTP --value) == yes ]]
 
 bash "$FV_ROOT/infra/templates/install-docker.sh"
 install -d -m 0700 /etc/docker

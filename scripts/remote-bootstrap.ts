@@ -155,6 +155,7 @@ async function main() {
   ]);
   if (!staging) bytes.set("runtime.json", config);
   const paths = new Map<string, string>();
+  const largeFiles: string[] = [];
   const hashes = new Map<string, string>(
     Array.from(bytes, ([k, v]) => [k, digest(v)]),
   );
@@ -165,6 +166,7 @@ async function main() {
     const { file, size } = await verifiedArtifact(directory, name, want, arch);
     hashes.set(name, want);
     paths.set(name, file);
+    if (size >= 4 * 1024 * 1024) largeFiles.push(name);
     upload += size;
     // Source and runtime expand once locally; image storage may grow by the
     // uncompressed archive size when Docker loads the protected candidate.
@@ -286,8 +288,90 @@ async function main() {
   );
   if (!/^\/opt\/\.fv-bootstrap\.[a-zA-Z0-9]{10}$/.test(temporary))
     throw new Error("unexpected temporary path");
+  async function deltaUpload(): Promise<boolean> {
+    if (cached || environment !== "production" || !largeFiles.length)
+      return false;
+    try {
+      await exec("rsync", ["--version"], { timeout: 5000 });
+      const basis = await ssh(
+        "fv",
+        elevated(
+          [
+            "set -eu",
+            cacheHost,
+            "test -x /usr/bin/rsync",
+            "basis=",
+            "for dir in /opt/.fv-staged-*; do",
+            '  [[ "$dir" =~ ^/opt/[.]fv-staged-[0-9a-f]{40}$ && -d "$dir" && ! -L "$dir" ]] || continue',
+            '  [[ $(stat -c %u:%a "$dir") == 0:700 ]] || continue',
+            '  [[ -z "$basis" || "$dir" -nt "$basis" ]] || continue',
+            `  for name in signers source-manifest.json source-manifest.json.sig ${largeFiles.join(" ")}; do [[ -f "$dir/$name" && ! -L "$dir/$name" && $(stat -c %u "$dir/$name") == 0 ]] || continue 2; done`,
+            `  (cd "$dir" && echo '${digest(signers)}  signers' | sha256sum --check --status && ssh-keygen -Y verify -f signers -I founder-village-release -n fv-release-v3 -s source-manifest.json.sig <source-manifest.json >/dev/null 2>&1) || continue`,
+            "  basis=$dir",
+            "done",
+            'printf "%s" "$basis"',
+          ].join("\n"),
+        ),
+        30_000,
+      );
+      if (!/^\/opt\/\.fv-staged-[0-9a-f]{40}$/.test(basis)) return false;
+      // Both macOS openrsync and upstream rsync accept doubled single quotes
+      // inside quoted -e arguments. Preserve the same host pin and SSH route.
+      const transport = [
+        "ssh",
+        ...sshOptions,
+        ...(args.identityFile ? ["-i", path.resolve(args.identityFile)] : []),
+        "-l",
+        "fv",
+      ]
+        .map((arg) => "'" + arg.replaceAll("'", "''") + "'")
+        .join(" ");
+      await exec(
+        "rsync",
+        [
+          "--checksum",
+          "--timeout=300",
+          "-e",
+          transport,
+          "--rsync-path=sudo -n /usr/bin/rsync",
+          "--copy-dest=" + basis,
+          "--",
+          ...largeFiles.map((name) => paths.get(name)!),
+          args.host + ":" + temporary + "/",
+        ],
+        { timeout: 1_800_000, maxBuffer: 2 * 1024 * 1024 },
+      );
+      // A checksum match in rsync is only a bandwidth optimization. Authenticate
+      // the resulting bytes before accepting them or skipping their full upload.
+      const checks = largeFiles
+        .map((name) => hashes.get(name) + "  " + name)
+        .join("\n");
+      await ssh(
+        "fv",
+        elevated(
+          `set -eu; cd ${temporary}; printf '%s\\n' ${sh(checks)} | sha256sum --check --status`,
+        ),
+        1_800_000,
+      );
+      return true;
+    } catch {
+      // Discard any partial destination before retrying through the pinned
+      // full-stream path. Never truncate or modify a possible basis link.
+      await ssh(
+        "fv",
+        elevated(
+          "rm -f -- " +
+            largeFiles.map((name) => temporary + "/" + name).join(" "),
+        ),
+        30_000,
+      );
+      return false;
+    }
+  }
   try {
+    const reused = await deltaUpload();
     for (const name of hashes.keys()) {
+      if (reused && largeFiles.includes(name)) continue;
       step = `upload verified ${name}`;
       if (cached && name !== "runtime.json") {
         await ssh(
