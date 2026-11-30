@@ -74,7 +74,7 @@
     "bs58": "6.0.0",
     "cf": "1.0.0-rc.0",
     "fastify": "5.12.8",
-    "graphql": "16.15.0",
+    "graphql": "17.1.0",
     "jose": "6.2.17",
     "libpg-query": "17.8.3",
     "oidc-provider": "9.15.1",
