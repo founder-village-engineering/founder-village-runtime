@@ -1,6 +1,16 @@
 #!/bin/sh
 set -eu
-ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+parent=$(dirname -- "$ROOT")
+if [ "$(basename -- "$parent")" = .fv-releases ]; then
+    # sudo can resolve bin/fv into its signed generation before invoking it.
+    installed=$(dirname -- "$parent")
+    if [ ! -L "$installed/.fv-current" ] || [ ! "$installed/.fv-current" -ef "$ROOT" ]; then
+        echo "The requested wrapper is outside the active runtime generation." >&2
+        exit 1
+    fi
+    ROOT=$installed
+fi
 if [ -x "$ROOT/target/release/fv" ]; then exec "$ROOT/target/release/fv" --root "$ROOT" "$@"; fi
 if [ -d "$ROOT/.fv-releases" ] || [ ! -f "$ROOT/Cargo.toml" ]; then echo "Signed native host runtime is unavailable." >&2; exit 1; fi
 exec cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p fv-cli -- --root "$ROOT" "$@"

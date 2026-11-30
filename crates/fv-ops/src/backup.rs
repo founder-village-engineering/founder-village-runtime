@@ -438,7 +438,7 @@ fn drill(root: &Path, c: &Config, snapshot: Option<(&Path, bool)>) -> Result<()>
     } else {
         let installed = super::workstation::Manifest::installed(root, c.provider.architecture)?;
         installed.load_images(root)?;
-        installed.images["postgres"].id.clone()
+        installed.verified_image_id(root, "postgres")?
     };
     let mount = format!(
         "type=bind,source={},target=/run/fv/config,readonly",

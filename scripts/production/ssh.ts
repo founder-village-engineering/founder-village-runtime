@@ -2,6 +2,19 @@ import { lstat, readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
 
+export function installedRuntimeCli(revision?: string) {
+  const root = "/opt/founder-village";
+  if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision))
+    throw new Error("Expected a signed release revision");
+  const generation = revision ? root + "/.fv-releases/" + revision : root;
+  return (
+    generation +
+    "/target/release/fv --root " +
+    root +
+    " --config config/production.private.json"
+  );
+}
+
 export async function pinnedSshOptions(
   args: { host: string; knownHosts: string; initialRootPublicKey?: string },
   ipv4?: string,

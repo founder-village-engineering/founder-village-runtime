@@ -106,6 +106,7 @@ pub(super) fn pack(root: &Path, c: &Config, backup: &str) -> Result<()> {
         .context("insufficient disk headroom for backup export")?;
     ensure!(limit > 0, "insufficient disk headroom for backup export");
     let installed = crate::workstation::Manifest::installed(root, c.provider.architecture)?;
+    let image = installed.verified_image_id(root, "postgres")?;
     let bundle = root.join(".state/production/recovery").join(backup);
     ensure!(
         bundle.symlink_metadata()?.is_dir(),
@@ -139,7 +140,7 @@ pub(super) fn pack(root: &Path, c: &Config, backup: &str) -> Result<()> {
             &format!("type=bind,source={},target=/out.tar", partial.0.display()),
             "--entrypoint",
             "tar",
-            &installed.images["postgres"].id,
+            &image,
             "--format=posix",
             "--hard-dereference",
             "--exclude=*.tmp",

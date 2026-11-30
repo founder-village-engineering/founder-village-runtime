@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 import { machineAccess, savedMachineAccess } from "./production/access.ts";
 import { cloudApi } from "./production/discovery.ts";
-import { pinnedSshOptions } from "./production/ssh.ts";
+import { installedRuntimeCli, pinnedSshOptions } from "./production/ssh.ts";
 import { openProductionVault } from "./production/vaultwarden.ts";
 import {
   acquireWorkstationLock,
@@ -203,7 +203,9 @@ async function connection(
     "-l",
     "fv",
     c.host,
-    "cd /opt/founder-village && sudo -n bin/fv --config config/production.private.json backup " +
+    "cd /opt/founder-village && sudo -n " +
+      installedRuntimeCli() +
+      " backup " +
       action,
   ];
   const env =

@@ -40,7 +40,7 @@ async function syntheticHost() {
     cmd = args.at(-1);
   assert.ok(
     cmd?.startsWith(
-      "cd /opt/founder-village && sudo -n bin/fv --config config/production.private.json backup ",
+      "cd /opt/founder-village && sudo -n /opt/founder-village/target/release/fv --root /opt/founder-village --config config/production.private.json backup ",
     ),
   );
   assert.ok(

@@ -36,8 +36,9 @@ ENV NODE_ENV=production
 ENV PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp
 WORKDIR /app
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
-COPY --from=build --chown=65532:65532 /app/dist dist
+# Keep the large dependency layer reusable when application code changes.
 COPY --from=build --chown=65532:65532 /app/node_modules node_modules
+COPY --from=build --chown=65532:65532 /app/dist dist
 COPY --from=build --chown=65532:65532 /app/services/admin-web/dist services/admin-web/dist
 COPY package.json ./
 COPY config/local-domains.json config/local-domains.json

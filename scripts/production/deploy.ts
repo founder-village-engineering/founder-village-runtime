@@ -6,7 +6,7 @@ import type { Architecture } from "../local-release.ts";
 import { verifyCheckoutBundle } from "../verify-release-bundle.ts";
 import { machineAccess } from "./access.ts";
 import { cloudApi } from "./discovery.ts";
-import { pinnedSshOptions } from "./ssh.ts";
+import { installedRuntimeCli, pinnedSshOptions } from "./ssh.ts";
 import {
   BootstrapError,
   digest,
@@ -262,8 +262,8 @@ export async function deploy(p: Production, runtimeOnly = false) {
   const hc = { FV_HCLOUD_TOKEN: p.values.FV_HCLOUD_TOKEN };
   const temp = await mkdtemp(join(p.home, ".apply-")),
     file = join(temp, "production.private.json");
-  const remoteConfig = "config/production.private.json",
-    cli = "bin/fv --config " + remoteConfig;
+  const cli = installedRuntimeCli(),
+    candidate = installedRuntimeCli(p.revision);
   const ipv4 = p.manifest.provider.existing_server.ipv4,
     tunnel = p.manifest.cloudflare.ssh_domain;
   const ssh = async (
@@ -496,11 +496,6 @@ export async function deploy(p: Production, runtimeOnly = false) {
     await stage(
       "Runtime catalog installation or native service initialization failed.",
       async () => {
-        const candidate =
-          ".fv-releases/" +
-          p.revision +
-          "/target/release/fv --config " +
-          remoteConfig;
         await hostRun(
           route,
           candidate + " host install-catalog",
@@ -552,11 +547,6 @@ export async function deploy(p: Production, runtimeOnly = false) {
     await stage(
       "Signed runtime promotion, readiness or ingress startup failed.",
       async () => {
-        const candidate =
-          ".fv-releases/" +
-          p.revision +
-          "/target/release/fv --config " +
-          remoteConfig;
         const promote = () =>
           hostRun(
             route,

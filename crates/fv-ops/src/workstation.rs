@@ -365,8 +365,12 @@ impl Manifest {
         Self::verify_tree(&self.files, generation)?;
         Self::verify_tree(&self.runtime_files, generation)
     }
-    fn check_image(&self, root: &Path, kind: &str, docker: &Path) -> Result<()> {
-        let entry = &self.images[kind];
+    pub(crate) fn verified_image_id(&self, root: &Path, kind: &str) -> Result<String> {
+        self.check_image(root, kind, Path::new("/usr/bin/docker"))
+    }
+
+    fn check_image(&self, root: &Path, kind: &str, docker: &Path) -> Result<String> {
+        let entry = self.images.get(kind).context("unknown signed image role")?;
         let fields = if kind == "app" {
             "{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}"
         } else {
@@ -393,7 +397,8 @@ impl Manifest {
                 && (kind != "app" || fields[2] == self.revision),
             "local Docker image identity or platform mismatch"
         );
-        Ok(())
+        // Native engines can address the signed config or the platform manifest.
+        Ok(fields[0].to_owned())
     }
     pub fn verify_images(&self, root: &Path) -> Result<()> {
         self.verify_with(root, Path::new("/usr/bin/docker"))
@@ -863,6 +868,24 @@ mod tests {
         fs::set_permissions(&docker, fs::Permissions::from_mode(0o700)).unwrap();
         m.load_with(&f.root, &docker).unwrap();
         m.load_with(&f.root, &docker).unwrap();
+        assert_eq!(
+            m.check_image(&f.root, "app", &docker).unwrap(),
+            m.images["app"].manifest_id
+        );
+        assert_eq!(
+            m.check_image(&f.root, "postgres", &docker).unwrap(),
+            m.images["postgres"].id
+        );
+        write(
+            &f.root,
+            "fake-docker",
+            stub.replace(&m.images["postgres"].id, &m.images["postgres"].manifest_id)
+                .as_bytes(),
+        );
+        assert_eq!(
+            m.check_image(&f.root, "postgres", &docker).unwrap(),
+            m.images["postgres"].manifest_id
+        );
         assert_eq!(fs::read_to_string(f.root.join("calls")).unwrap(), "load\n");
         write(
             &f.root,

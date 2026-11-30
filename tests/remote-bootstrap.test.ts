@@ -10,6 +10,8 @@ import {
   readFile,
   writeFile,
   chmod,
+  symlink,
+  realpath,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,6 +44,8 @@ test("bootstrap authenticates independent signer and console pins before sending
       "for arg do command=$arg; done",
       'printf "%s\\n" "$*" >> "$SYNTHETIC_ROOT/calls"',
       'case "$command" in',
+      '*"echo ready"*) if test -f "$SYNTHETIC_ROOT/resume"; then echo ready; else echo unavailable; fi;;',
+      '*"cp --reflink=auto -- image.tar"*) test ! -f "$SYNTHETIC_ROOT/refuse-resume-hash";;',
       '*"echo staged"*) if test -f "$SYNTHETIC_ROOT/cached"; then echo staged; else echo absent; fi;;',
       '*"bundle-verify-upload"*"mv -T "*) touch "$SYNTHETIC_ROOT/cached";;',
       '*"bundle-verify-upload"*) test ! -f "$SYNTHETIC_ROOT/refuse-cache"; shasum -a 256 "$SYNTHETIC_ROOT/bundle/source-manifest.json" | cut -d" " -f1;;',
@@ -49,6 +53,18 @@ test("bootstrap authenticates independent signer and console pins before sending
       "*'cat > /opt/.fv-bootstrap.'*) name=$(printf '%s' \"$command\" | sed -E 's@.*ABCDEFGHIJ/([A-Za-z0-9.-]+).*@\\1@'); cat > \"$SYNTHETIC_ROOT/received/$name\";;",
       "*) cat >/dev/null;;",
       "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  await writeFile(
+    join(root, "bin/rsync"),
+    [
+      "#!/bin/sh",
+      "set -eu",
+      'for arg do test "$arg" != --version || exit 0; done',
+      'printf "%s\\n" "$*" >> "$SYNTHETIC_ROOT/rsync-calls"',
+      'test -f "$SYNTHETIC_ROOT/retry" || exit 30',
       "",
     ].join("\n"),
     { mode: 0o700 },
@@ -97,7 +113,7 @@ test("bootstrap authenticates independent signer and console pins before sending
     fv: elf,
     "source.tar": Buffer.from("source"),
     "runtime.tar": Buffer.from("runtime"),
-    "image.tar": Buffer.from("images"),
+    "image.tar": Buffer.alloc(4 * 1024 * 1024, 17),
     "sbom.cdx.json": Buffer.from("sbom"),
   };
   for (const [name, data] of Object.entries(artifacts))
@@ -235,4 +251,67 @@ test("bootstrap authenticates independent signer and console pins before sending
       installed.includes("/runtime.json"),
   );
   assert(!installed.includes("cat > /opt/.fv-bootstrap.ABCDEFGHIJ/image.tar"));
+
+  await rm(join(root, "cached"));
+  await writeFile(join(root, "resume"), "");
+  await writeFile(join(root, "calls"), "");
+  await assert.rejects(invoke(staged), /rerun to use retained progress/);
+  const interrupted = await readFile(join(root, "calls"), "utf8");
+  assert(
+    !interrupted.includes("cat > /opt/.fv-bootstrap.ABCDEFGHIJ/image.tar"),
+  );
+  assert(!interrupted.includes("mv -T"));
+  await writeFile(join(root, "retry"), "");
+  await writeFile(join(root, "refuse-resume-hash"), "");
+  await assert.rejects(
+    invoke(staged),
+    /authenticate the resumed release transfer/,
+  );
+  await assert.rejects(readFile(join(root, "cached")));
+  await rm(join(root, "refuse-resume-hash"));
+  const completed = JSON.parse((await invoke(staged)).stdout);
+  assert.equal(completed.manifestSha256, result.manifestSha256);
+  const attempts = (await readFile(join(root, "rsync-calls"), "utf8"))
+    .trim()
+    .split("\n");
+  assert.equal(attempts.length, 3);
+  assert.equal(new Set(attempts).size, 1);
+  assert(attempts[0]!.includes("--timeout=300"));
+  assert(attempts[0]!.includes("StrictHostKeyChecking=yes"));
+  assert(
+    attempts[0]!.endsWith(
+      host + ":/opt/.fv-transfer-" + result.manifestSha256 + "/",
+    ),
+  );
+});
+
+test("the physical active wrapper selects the stable host root and a stale wrapper refuses", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "fv-wrapper-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const wrapper = await readFile(new URL("../bin/fv", import.meta.url));
+  const generation = join(root, ".fv-releases", "a".repeat(40));
+  const stale = join(root, ".fv-releases", "b".repeat(40));
+  for (const path of [generation, stale]) {
+    await mkdir(join(path, "bin"), { recursive: true });
+    await writeFile(join(path, "bin/fv"), wrapper, { mode: 0o755 });
+  }
+  await mkdir(join(generation, "target/release"), { recursive: true });
+  await writeFile(
+    join(generation, "target/release/fv"),
+    '#!/bin/sh\nprintf "%s\\n" "$@"\n',
+    { mode: 0o755 },
+  );
+  await symlink(".fv-releases/" + "a".repeat(40), join(root, ".fv-current"));
+  await symlink(".fv-current/target", join(root, "target"));
+  await symlink(".fv-current/bin", join(root, "bin"));
+  for (const script of [join(root, "bin/fv"), join(generation, "bin/fv")]) {
+    assert.equal(
+      (await run(script, ["doctor"])).stdout,
+      "--root\n" + root + "\ndoctor\n",
+    );
+  }
+  await assert.rejects(
+    run(join(stale, "bin/fv"), ["doctor"]),
+    /outside the active runtime generation/,
+  );
 });

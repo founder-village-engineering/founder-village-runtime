@@ -349,15 +349,25 @@ impl Hetzner {
             resource_id(&result["server"])?
         };
 
-        let mut server = self.server(id)?;
-        check_server(c, &server)?;
-        let firewall = self.call(Method::GET, &format!("firewalls/{firewall_id}"), None)?;
-        ensure!(
-            firewall_applied(&server, &json!(firewall_id))
+        // A completed provider action can precede the server inventory update.
+        // Wait for read-back before changing protection or recording ownership.
+        let started = Instant::now();
+        let mut server = loop {
+            let server = self.server(id)?;
+            check_server(c, &server)?;
+            let firewall = self.call(Method::GET, &format!("firewalls/{firewall_id}"), None)?;
+            if firewall_applied(&server, &json!(firewall_id))
                 && network_attached(&server, &json!(network_id))
-                && firewall_rules_match(c, &firewall["firewall"]),
-            "Hetzner firewall and network attachment verification failed"
-        );
+                && firewall_rules_match(c, &firewall["firewall"])
+            {
+                break server;
+            }
+            ensure!(
+                started.elapsed() < Duration::from_secs(30),
+                "Hetzner firewall and network attachment verification failed"
+            );
+            std::thread::sleep(Duration::from_secs(2));
+        };
         if server["protection"]["delete"] != true || server["protection"]["rebuild"] != true {
             let result = self.call(
                 Method::POST,
