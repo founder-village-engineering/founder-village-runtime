@@ -1,0 +1,266 @@
+/* Founder Village app palette, typography, and self-hosted artwork. */
+:root {
+  color-scheme: dark;
+  --fv-background: #080f0c;
+  --fv-surface: #101c15;
+  --fv-raised: #16251c;
+  --fv-field: #0b150e;
+  --fv-text: #edf5e9;
+  --fv-muted: #aebfae;
+  --fv-border: #2b4534;
+  --fv-control-border: #5c7963;
+  --fv-accent: #c8f77b;
+  --fv-on-accent: #14220c;
+  --fv-danger: #ffb2a7;
+  --fv-heading: Georgia, serif;
+  --fv-body: system-ui, sans-serif;
+  --fv-mark: url("../img/monstera.svg");
+  --fv-artwork: url("../img/community-greenhouse.webp");
+}
+
+.login-pf body {
+  --pf-v5-global--FontFamily--text: var(--fv-body);
+  --pf-v5-global--FontFamily--heading: var(--fv-heading);
+  --pf-v5-global--Color--100: var(--fv-text);
+  --pf-v5-global--Color--200: var(--fv-muted);
+  --pf-v5-global--BackgroundColor--100: var(--fv-surface);
+  --pf-v5-global--BackgroundColor--200: var(--fv-raised);
+  --pf-v5-global--BorderColor--100: var(--fv-control-border);
+  --pf-v5-global--link--Color: var(--fv-accent);
+  --pf-v5-global--link--Color--hover: var(--fv-text);
+  --pf-v5-global--danger-color--100: var(--fv-danger);
+  height: auto;
+  font-family: var(--fv-body);
+  color: var(--fv-text);
+  background-color: var(--fv-background);
+  background-image:
+    radial-gradient(ellipse at 75% 18%, #1c34248a, transparent 65%),
+    linear-gradient(#c8f77b09 1px, transparent 1px),
+    linear-gradient(90deg, #c8f77b09 1px, transparent 1px);
+  background-size: auto, 48px 48px, 48px 48px;
+  background-repeat: no-repeat, repeat, repeat;
+}
+
+.pf-v5-c-login {
+  min-height: 100svh;
+  align-items: center;
+  padding: clamp(1rem, 4vw, 3rem);
+}
+
+.pf-v5-c-login__container {
+  display: grid;
+  grid-template: "header" auto "main" auto / minmax(0, 1fr);
+  gap: 0;
+  max-width: 34rem;
+  padding: 0.5rem;
+  border: 1px solid var(--fv-border);
+  border-radius: 1.5rem;
+  background: var(--fv-surface);
+  box-shadow: 0 1.5rem 5rem #01050391;
+}
+
+#kc-header {
+  display: flex;
+  grid-area: header;
+  align-items: flex-start;
+  min-height: 8.5rem;
+  margin: 0;
+  padding: 1rem;
+  border-radius: 1rem;
+  background-color: var(--fv-raised);
+  background-image:
+    linear-gradient(125deg, #080f0cee 0%, #080f0c50 47%, transparent 78%),
+    var(--fv-artwork);
+  background-size: cover;
+  background-position: center 40%;
+}
+
+#kc-header-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font: 700 1.12rem/1.2 var(--fv-body);
+  letter-spacing: -0.035em;
+  text-align: start;
+  text-transform: none;
+  text-shadow: 0 1px 6px #080f0c;
+}
+
+#kc-header-wrapper::before {
+  content: "";
+  flex: 0 0 2.4rem;
+  height: 2.4rem;
+  border: 1px solid var(--fv-control-border);
+  border-radius: 0.7rem;
+  background: var(--fv-background) var(--fv-mark) center/contain no-repeat;
+}
+
+.pf-v5-c-login__main {
+  min-width: 0;
+  align-self: center;
+  margin: 0;
+  padding: clamp(1.1rem, 4vw, 2.6rem);
+  background: transparent;
+  box-shadow: none;
+}
+
+div.pf-v5-c-login__main-header,
+div.pf-v5-c-login__main-header:has(.pf-v5-c-login__main-header-utilities) {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 1.1rem;
+  margin-bottom: 1.65rem;
+  padding: 0;
+  border: 0;
+}
+
+#kc-page-title {
+  color: var(--fv-text);
+  font: 400 clamp(2.2rem, 4.4vw, 3.15rem)/1.04 var(--fv-heading);
+  letter-spacing: -0.045em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.pf-v5-c-login__main-header-utilities {
+  grid-area: 1 / 1;
+  justify-self: end;
+  max-width: 100%;
+}
+
+.pf-v5-c-login__main-body {
+  padding: 0;
+}
+
+.pf-v5-c-login__main-footer-band {
+  padding: 1rem 0 0;
+  color: var(--fv-muted);
+  background: transparent;
+}
+
+.pf-v5-c-form__label, .pf-v5-c-check__label {
+  color: var(--fv-text);
+}
+
+.pf-v5-c-form-control {
+  align-items: center;
+  background: var(--fv-field);
+  color: var(--fv-text);
+  border: 1px solid var(--fv-control-border);
+  border-radius: 0.65rem;
+}
+
+.pf-v5-c-form-control::before,
+.pf-v5-c-form-control::after,
+.pf-v5-c-button.pf-m-control::after {
+  border: 0;
+}
+
+.pf-v5-c-form-control:is(:hover, :focus-within) {
+  border-color: var(--fv-accent);
+}
+
+.pf-v5-c-form-control.pf-m-error {
+  border-color: var(--fv-danger);
+}
+
+.pf-v5-c-form-control > :is(input, select, textarea) {
+  padding-block: 0.68rem;
+  padding-inline-start: 0.8rem;
+  border-radius: inherit;
+  color: inherit;
+  font-family: inherit;
+  font-size: 1rem;
+}
+
+#login-select-toggle {
+  width: 10.5rem;
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding-block: 0.5rem;
+  padding-inline-end: 2.1rem;
+  background: var(--fv-field);
+  font-size: 0.875rem;
+}
+
+#login-select-toggle + .pf-v5-c-form-control__utilities {
+  justify-self: end;
+  padding-inline: 0 0.7rem;
+  pointer-events: none;
+}
+
+.pf-v5-c-input-group__item:has(+ .pf-v5-c-input-group__item) .pf-v5-c-form-control {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.pf-v5-c-button {
+  min-height: 2.9rem;
+  border-radius: 0.65rem;
+  font-family: var(--fv-body);
+  font-weight: 650;
+  white-space: normal;
+}
+
+.pf-v5-c-button.pf-m-control {
+  height: 100%;
+  min-width: 2.9rem;
+  border: 1px solid var(--fv-control-border);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  background: var(--fv-raised);
+  color: var(--fv-muted);
+}
+
+.pf-v5-c-button.pf-m-primary {
+  color: var(--fv-on-accent);
+  background: var(--fv-accent);
+}
+
+.pf-v5-c-button.pf-m-primary:enabled:hover {
+  filter: brightness(1.08);
+}
+
+.pf-v5-c-button:is(.pf-m-secondary, .pf-m-tertiary) {
+  --pf-v5-c-button--after--BorderColor: var(--fv-control-border);
+  background: var(--fv-raised);
+  color: var(--fv-text);
+}
+
+a, .pf-v5-c-button.pf-m-link {
+  color: var(--fv-accent);
+}
+
+.kc-feedback-text.pf-m-error, .pf-v5-c-form-control__icon.pf-m-status {
+  color: var(--fv-danger);
+}
+
+:focus-visible, .pf-v5-c-form-control:has(> :focus-visible) {
+  outline: 2px solid var(--fv-accent) !important;
+  outline-offset: 2px;
+}
+
+.pf-v5-c-form-control:has(> :focus-visible) > :focus-visible {
+  outline: none !important;
+}
+
+::selection {
+  color: var(--fv-on-accent);
+  background: var(--fv-accent);
+}
+
+@media (min-width: 52rem) {
+  .pf-v5-c-login__container {
+    grid-template: "header main" auto / minmax(0, 1.1fr) minmax(0, 1fr);
+    max-width: 67rem;
+    min-height: 32rem;
+  }
+
+  #kc-header {
+    padding: 1.6rem;
+    background-position: center;
+  }
+
+  .pf-v5-c-login__main {
+    padding-block: 2.75rem;
+  }
+}

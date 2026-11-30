@@ -40,6 +40,7 @@ test("Keycloak binds clients to distinct exact callbacks, S256 and the member AP
     ),
   );
   assert.equal(realm.registrationAllowed, false);
+  assert.equal(realm.loginTheme, "founder-village");
   assert.equal("users" in realm, false);
 });
 

@@ -35,6 +35,7 @@
     "frontend:add": "node --import tsx scripts/onboard-frontend.ts",
     "frontend:production": "node --import tsx scripts/frontend-production.ts",
     "production:activate": "node --import tsx scripts/identity/activate.ts",
+    "identity:theme:deploy": "node --import tsx scripts/identity/host.ts apply && node --import tsx scripts/identity/realm.ts verify",
     "production:bootstrap": "node scripts/production-entry.ts",
     "production:enroll-hetzner": "node --import tsx scripts/production/enroll-hetzner.ts",
     "production:enroll-workforce": "node --import tsx scripts/production/enroll-workforce.ts",

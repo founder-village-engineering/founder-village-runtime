@@ -133,6 +133,7 @@ export function keycloakRealm({
     realm: KEYCLOAK_REALM,
     enabled: true,
     displayName: "Founder Village",
+    loginTheme: "founder-village",
     sslRequired: "external",
     bruteForceProtected: true,
     registrationAllowed: false,

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 import {
   privateText,
@@ -17,12 +17,14 @@ const operator = z.object({
   adminPassword: z.string().min(1),
 });
 
-async function verify() {
-  const home = await workstationDirectory(root);
+export async function verifyOperator(
+  home: string,
+  host: Awaited<ReturnType<typeof identityHost>>,
+  applyTheme = false,
+) {
   const keys = operator.parse(
     JSON.parse(await privateText(join(home, "keycloak", "operator.json"))),
   );
-  const host = await identityHost(root, home);
   const form = new URLSearchParams({
     client_id: "admin-cli",
     grant_type: "password",
@@ -51,14 +53,35 @@ async function verify() {
         "Authorization: Bearer " + session.access_token + "\n",
       ),
     ) as unknown;
-  z.object({
+  const realmSettings = z.object({
     realm: z.literal(realm.realm),
     enabled: z.literal(true),
     registrationAllowed: z.literal(false),
     bruteForceProtected: z.literal(true),
     webAuthnPolicyUserVerificationRequirement: z.literal("required"),
     browserFlow: z.literal(realm.browserFlow),
-  }).parse(await get(""));
+    loginTheme: z.string().nullish(),
+  });
+  let settings = realmSettings.parse(await get(""));
+  if (applyTheme && settings.loginTheme !== realm.loginTheme) {
+    // The Admin REST realm update accepts individual fields. Send only this
+    // public setting and pass the management credential exclusively on stdin.
+    await identitySsh(
+      host,
+      curl +
+        " -H @- -H 'Content-Type: application/json' -X PUT --data '" +
+        JSON.stringify({ loginTheme: realm.loginTheme }) +
+        "' '" +
+        base +
+        "/admin/realms/" +
+        realm.realm +
+        "'",
+      "Authorization: Bearer " + session.access_token + "\n",
+    );
+    settings = realmSettings.parse(await get(""));
+  }
+  if (settings.loginTheme !== realm.loginTheme)
+    throw new Error("Login theme selection differs from the configured realm.");
   for (const client of realm.clients) {
     const [match] = z
       .tuple([z.object({ id: z.uuid() })])
@@ -117,20 +140,27 @@ async function verify() {
   }
 }
 
-if (process.argv.length !== 3 || process.argv[2] !== "verify") {
-  console.error("Usage: operator.ts verify");
-  process.exitCode = 2;
-} else {
-  await verify().then(
-    () =>
-      console.log(
-        "Verified private Keycloak management access, realm and client registrations over pinned SSH.",
-      ),
-    () => {
-      console.error(
-        "Private Keycloak management access or realm configuration verification failed.",
-      );
-      process.exitCode = 1;
-    },
-  );
+if (
+  process.argv[1] &&
+  pathToFileURL(process.argv[1]).href === import.meta.url
+) {
+  if (process.argv.length !== 3 || process.argv[2] !== "verify") {
+    console.error("Usage: operator.ts verify");
+    process.exitCode = 2;
+  } else
+    await (async () => {
+      const home = await workstationDirectory(root);
+      await verifyOperator(home, await identityHost(root, home));
+    })().then(
+      () =>
+        console.log(
+          "Verified private Keycloak management access, login theme, realm and client registrations over pinned SSH.",
+        ),
+      () => {
+        console.error(
+          "Private Keycloak management access or realm configuration verification failed.",
+        );
+        process.exitCode = 1;
+      },
+    );
 }

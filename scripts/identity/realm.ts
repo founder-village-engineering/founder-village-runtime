@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import template from "../../config/production.example.json" with { type: "json" };
@@ -21,6 +22,48 @@ export const realm = keycloakRealm({
   adminOrigin: "https://" + template.admin_domain,
   appOrigins: productionOrigins(primary),
 });
+
+async function verifyLoginForm(authorization: URL) {
+  const url = new URL(authorization);
+  url.searchParams.set("prompt", "login");
+  const response = await publicIdentityRequest(url);
+  if (
+    !response.ok ||
+    !response.headers.get("content-type")?.includes("text/html")
+  )
+    throw new Error("Interactive login is unavailable.");
+  const html = await response.text();
+  if (!html.includes('id="kc-form-login"'))
+    throw new Error("Keycloak did not render the credential form.");
+  const stylesheet = "css/founder-village.css";
+  const links = Array.from(
+    html.matchAll(/<link\b[^>]*\bhref="([^"]+)"/gi),
+    (match) => new URL(match[1]!, url),
+  );
+  const css = links.find(
+    (link) =>
+      link.origin === identityOrigin &&
+      /^\/resources\/[\w-]+\/login\/founder-village\/[a-f0-9]{64}\//.test(
+        link.pathname,
+      ) &&
+      link.pathname.endsWith("/" + stylesheet),
+  );
+  if (!css) throw new Error("The Founder Village login stylesheet is missing.");
+  const expected = await readFile(
+    new URL(
+      "../../infra/keycloak/themes/founder-village/login/resources/" +
+        stylesheet,
+      import.meta.url,
+    ),
+  );
+  const asset = await publicIdentityRequest(css);
+  if (
+    !asset.ok ||
+    !asset.headers.get("content-type")?.includes("text/css") ||
+    !expected.equals(await asset.bytes())
+  )
+    throw new Error("The public login stylesheet differs from the release.");
+}
 
 export async function verifyPublicRealm() {
   const expected = keycloakBindings(identityOrigin);
@@ -87,6 +130,7 @@ export async function verifyPublicRealm() {
       callback.search = "";
       if (callback.href !== redirect)
         throw new Error("Unexpected registered callback.");
+      if (redirect === client.redirectUris[0]) await verifyLoginForm(url);
     }
   }
 }
@@ -105,11 +149,11 @@ if (
     await verifyPublicRealm().then(
       () =>
         console.log(
-          "Verified production issuer, signing keys and both clients' registered callbacks.",
+          "Verified production issuer, signing keys, registered callbacks and the published login theme for both clients.",
         ),
       () => {
         console.error(
-          "Public identity provider discovery, signing keys or registered callback verification failed.",
+          "Public identity provider discovery, signing keys, callback or login theme verification failed.",
         );
         process.exitCode = 1;
       },

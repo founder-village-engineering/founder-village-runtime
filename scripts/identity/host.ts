@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { join } from "node:path";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,9 @@ import { identityHost, identitySsh } from "./ssh.ts";
 import { enrollIdentityHost } from "./host-enroll.ts";
 import { identityImages } from "./host-images.ts";
 import { backupIdentity } from "./host-backup.ts";
+import { buildLoginTheme } from "./host-theme.ts";
+import { verifyOperator } from "./operator.ts";
+import { hashFile } from "../local-release.ts";
 import { realm } from "./realm.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -112,9 +116,18 @@ async function apply(dir: string, home: string, host: Host) {
   if (!/^\/opt\/\.fv-id-config\.[a-zA-Z0-9]{8}$/.test(stageDir))
     throw new Error("Invalid staging path");
   try {
+    const themeDir = join(tmp, "theme");
+    const theme = await buildLoginTheme(root, themeDir);
+    const archive = join(tmp, "theme.tar");
+    await run("tar", ["-cf", archive, "-C", themeDir, "--", ...theme.paths], {
+      COPYFILE_DISABLE: "1",
+    });
+    inputs["theme.sha256"] = theme.manifest;
+    inputs[".env"] += "IDENTITY_THEME_VERSION=" + theme.version + "\n";
     const sums =
       Object.entries(inputs)
         .map(([name, value]) => digest(value) + "  " + name)
+        .concat((await hashFile(archive)) + "  theme.tar")
         .join("\n") + "\n";
     await publish(join(tmp, "identity.sha256"), sums);
     await run("ssh-keygen", [
@@ -142,6 +155,11 @@ async function apply(dir: string, home: string, host: Host) {
         ),
       ),
     );
+    await identitySsh(
+      host,
+      "sudo -n tee " + stageDir + "/theme.tar >/dev/null",
+      createReadStream(archive),
+    );
     const install = [
       "set -euo pipefail",
       "umask 077",
@@ -165,6 +183,12 @@ async function apply(dir: string, home: string, host: Host) {
         host.project +
         ' > "$root/owner"; fi',
       'for secret in postgres.env keycloak.env; do if test -e "$root/$secret"; then cmp -s "$secret" "$root/$secret"; fi; done',
+      "mkdir theme; tar --extract --file theme.tar --directory theme --no-same-owner --no-same-permissions",
+      "(cd theme && sha256sum --check --status ../theme.sha256)",
+      "chmod -R u=rwX,go=rX theme",
+      'test ! -L "$root/themes"; install -d -m 0700 "$root/themes"',
+      'release="$root/themes/' + theme.version + '"',
+      'test ! -L "$release"; if test -d "$release"; then diff -qr theme "$release" >/dev/null; else mv -T theme "$release"; fi',
       'for name in .env postgres.env keycloak.env compose.yml realm.json; do install -m 0600 "$name" "$root/$name.next"; test "$name" != realm.json || chmod 0644 "$root/$name.next"; mv -Tf "$root/$name.next" "$root/$name"; done',
       "install -m 0644 fv-identity.service /etc/systemd/system/fv-identity.service",
       'systemctl daemon-reload; systemctl enable --now fv-identity.service; cd "$root"; docker compose up --detach --no-build --pull never >/dev/null',
@@ -174,6 +198,10 @@ async function apply(dir: string, home: string, host: Host) {
     await stage(
       "Identity service installation or private readiness failed.",
       () => identitySsh(host, "sudo -n bash -s", install),
+    );
+    await stage(
+      "Private realm login theme selection or verification failed.",
+      () => verifyOperator(home, host, true),
     );
     await publish(
       join(dir, "database-image.json"),

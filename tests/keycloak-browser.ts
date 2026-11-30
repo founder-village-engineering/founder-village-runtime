@@ -9,9 +9,11 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { adminAssurance } from "../packages/auth/index.ts";
+import { buildLoginTheme } from "../scripts/identity/host-theme.ts";
 import {
   KEYCLOAK_REALM,
   KEYCLOAK_ADMIN_CLIENT,
@@ -118,6 +120,20 @@ async function verifyBrowser(browser: Browser, issuer: string) {
   stage = "password-only member authentication";
   const ordinary = transaction(issuer, false);
   await page.goto(ordinary.url.href);
+  assert.ok(
+    await page
+      .locator(
+        'link[rel="stylesheet"][href*="/login/founder-village/"][href$="/css/founder-village.css"]',
+      )
+      .count(),
+  );
+  assert.ok(
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--fv-accent")
+        .trim(),
+    ),
+  );
   await enterPassword(page, "password-only");
   const ordinaryTokens = await exchange(page, issuer, ordinary);
   await jwtVerify(ordinaryTokens.access_token, keys, {
@@ -229,6 +245,11 @@ async function main() {
     };
     const realmFile = join(dir, KEYCLOAK_REALM + "-realm.json");
     await writeFile(realmFile, JSON.stringify(realm), { mode: 0o644 });
+    const themeDir = join(dir, "theme");
+    await buildLoginTheme(
+      fileURLToPath(new URL("../", import.meta.url)),
+      themeDir,
+    );
     const images = JSON.parse(
       await readFile(
         new URL("../config/images.lock.json", import.meta.url),
@@ -249,6 +270,12 @@ async function main() {
             network_mode: "bridge",
             environment: { KC_HOSTNAME_STRICT: "false" },
             volumes: [
+              {
+                type: "bind",
+                source: themeDir,
+                target: "/opt/keycloak/themes/founder-village",
+                read_only: true,
+              },
               {
                 type: "bind",
                 source: realmFile,

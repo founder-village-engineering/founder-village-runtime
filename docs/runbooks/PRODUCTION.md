@@ -6,6 +6,7 @@
 | --- | --- |
 | `api.foundervillage.org` | Public API through Cloudflare Tunnel |
 | `admin.foundervillage.org` | Admin through Cloudflare Access and runtime OIDC |
+| `id.foundervillage.org` | Keycloak issuer and shared member and administrator sign-in |
 | `ssh.foundervillage.org` | Operator SSH through a separate Access policy and a pinned host key |
 | `vault.foundervillage.org` | Vaultwarden for the web vault and Bitwarden clients through Cloudflare Tunnel |
 | `founder-village-app.pages.dev` | Primary Cloudflare Pages Direct Upload project |
@@ -19,6 +20,8 @@ PostgreSQL, RabbitMQ, Hasura and workers run on the runtime's private network. H
 Run `npm run production:activate` on the enrolled release workstation. It builds and signs the clean checkout, stages changed archive ranges over pinned SSH when a verified prior release is available, and prepares Keycloak on the VM. It verifies the identity Tunnel at `id.foundervillage.org`, enrolls the workforce registration in Vaultwarden, then promotes the runtime and publishes Pages. Each registered frontend receives its exact Keycloak callback. The provider's management console is available through the private operator route.
 
 A first launch preserves any explicitly enrolled administrator email policy. When the organization has enrolled nobody, the runner stores `[]` for `ACCESS_ADMIN_EMAILS` and Cloudflare Access blocks everyone on the runtime admin hostname. Authorizing a person requires an approved named MFA policy, Keycloak enrollment and a separate least-privilege runtime grant. The deployment identity receives no human or application privileges. [Identity enrollment](../../infra/keycloak/README.md)
+
+To publish a sign-in design change independently, run `npm run identity:theme:deploy` from the release workstation. It verifies the signed theme on the host and checks the stylesheet served to both clients. [Theme customization and rollback](../../infra/keycloak/README.md#customize-sign-in)
 
 ## Unattended production bootstrap
 

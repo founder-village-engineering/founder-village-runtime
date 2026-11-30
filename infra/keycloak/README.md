@@ -4,6 +4,16 @@ The Founder Village realm issues identities for the member app and the runtime a
 
 The member client uses S256 PKCE, exact registered web callbacks and the app's native callback. Its access token carries the configured API audience. The runtime admin client requires a password and an enrolled WebAuthn credential with user verification. The provider attaches the MFA method to the completed WebAuthn execution and uses the resulting authentication level in the signed ID token. Fresh admin authentication runs for each new authorization request. [Realm configuration](../../packages/keycloak/realm.ts) · [Keycloak authentication flows](https://www.keycloak.org/docs/latest/server_admin/index.html)
 
+## Customize sign-in
+
+The member and admin sign-in pages share the `founder-village` login theme. The theme inherits Keycloak's password, passkey, error and language-selection templates. [Theme source](themes/founder-village/login) · [Keycloak theme guide](https://www.keycloak.org/ui-customization/themes)
+
+- Edit the `--fv-*` CSS properties for colors, typography, mark and illustration. Keep image references relative to the stylesheet so the image and CSS update together. [Stylesheet](themes/founder-village/login/resources/css/founder-village.css) · [Artwork](themes/founder-village/login/resources/img)
+- Edit the message bundles for the Brazilian Portuguese and English labels. Keep corresponding message keys in both languages. [Português](themes/founder-village/login/messages/messages_pt_BR.properties) · [English](themes/founder-village/login/messages/messages_en.properties)
+- Run `node --import tsx tests/keycloak-browser.ts` from the runtime checkout to exercise the themed password and WebAuthn flows using disposable identities.
+- Run `npm run identity:theme:deploy` from the enrolled workstation to publish and verify the theme. The signed config includes the theme archive and file checksums. The host mounts the verified directory read-only into Keycloak, and design revisions receive new public resource URLs. A changed mount restarts Keycloak and can interrupt a sign-in already in progress. Existing realms receive a private update to the `loginTheme` field. Fresh installs select it during realm import.
+- To roll back a design, restore the theme directory from the last good Git revision and run the same deployment command. The host reuses the matching verified directory and signed runtime images.
+
 ## Enroll a member or administrator
 
 1. Access the private Keycloak management console through the operator route and select the Founder Village realm. Use the temporary bootstrap administrator only to establish the permanent management identity. Confirm that the permanent identity can administer the server, then revoke the bootstrap identity. [Keycloak bootstrap and recovery](https://www.keycloak.org/server/bootstrap-admin-recovery)
