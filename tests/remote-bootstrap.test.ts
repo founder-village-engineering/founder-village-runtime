@@ -87,6 +87,8 @@ test("bootstrap authenticates independent signer and console pins before sending
   elf.writeUInt32BE(0x7f454c46, 0);
   elf[4] = 2;
   elf[5] = 1;
+  elf[6] = 1;
+  elf.writeUInt16LE(3, 16);
   elf.writeUInt16LE(62, 18);
   const artifacts: Record<string, Buffer> = {
     fv: elf,

@@ -24,6 +24,12 @@ npm run release:local -- --arch amd64 --out "$release_dir" \
   --signing-key "$signing_key" --allowed-signers "$allowed_signers"
 ```
 
+Verify a new or cached bundle offline against the current clean checkout. Use the architecture of the pinned VM and the same independently enrolled trust file used when signing. The command checks the signed revision, Linux CLI architecture and SHA-256 digests of the build-source archive, runtime source archive, CLI, native runtime archive, image archive and SBOM. Production bootstrap performs this check before applying Tunnel or VM changes.
+
+```sh
+npm run release:verify-bundle -- --arch amd64 --bundle "$release_dir" --allowed-signers "$allowed_signers"
+```
+
 The full build-source archive stays with the workstation evidence. Populate `releaseDirectory` and `allowedSigners` in the private bootstrap settings. The VM independently checks the signer, artifact hashes, architecture and image identities. Its root-owned trust file is `/etc/fv/release.allowed_signers`. A replacement signer requires a separately authorized change to the host trust file. Protect the operator SSH key separately from the signing key. [Provisioning](PROVISIONING.md)
 
 ## Stage and promote

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmod,
   copyFile,
@@ -293,12 +293,32 @@ async function deploymentFixture(
   process.env.PATH = join(checkout, "bin") + ":" + process.env.PATH;
   await mkdir(prepared.releaseDir, { recursive: true });
   const release = join(prepared.releaseDir, "source-manifest.json");
+  const binary = Buffer.alloc(64);
+  binary.writeUInt32BE(0x7f454c46);
+  binary.set([2, 1, 1], 4);
+  binary.writeUInt16LE(3, 16);
+  binary.writeUInt16LE(
+    prepared.manifest.provider.architecture === "arm64" ? 183 : 62,
+    18,
+  );
+  async function artifact(name: string, contents: Buffer | string = name) {
+    await writeFile(join(prepared.releaseDir, name), contents);
+    return createHash("sha256").update(contents).digest("hex");
+  }
   await writeFile(
     release,
     JSON.stringify({
       version: 3,
       architecture: prepared.manifest.provider.architecture,
       revision: prepared.revision,
+      checkoutRevision: prepared.revision,
+      sourceKind: "git-commit",
+      buildSourceSha256: await artifact("build-source.tar"),
+      sourceSha256: await artifact("source.tar"),
+      binarySha256: await artifact("fv", binary),
+      runtimeArchiveSha256: await artifact("runtime.tar"),
+      imageArchiveSha256: await artifact("image.tar"),
+      sbomSha256: await artifact("sbom.cdx.json"),
       distribution: "workstation",
     }),
   );
@@ -609,6 +629,14 @@ test("A machine generates a complete private production profile and reuses trust
   assert.equal(await readlink(join(home, "current")), generation);
   objectLock = true;
   await deploymentFixture(checkout, original, first);
+  const buildSource = join(first.releaseDir, "build-source.tar");
+  await writeFile(buildSource, "corrupt");
+  await assert.rejects(
+    deploy(first, true),
+    /release build or verification failed/,
+  );
+  assert(!(await exists(join(temp, "trace"))));
+  await writeFile(buildSource, "build-source.tar");
   await assert.rejects(deploy(first), /lockdown/);
   assert.equal(await privateText(first.sealedFile), first.sealIntent);
   assert(!(await exists(join(home, "deployment.json"))));

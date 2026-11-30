@@ -24,6 +24,8 @@ npm run --silent production:bootstrap -- preflight && npm run production:bootstr
 
 For a Hetzner runtime release, use `npm run production:bootstrap -- apply-runtime`. This runs the signed installation, backup and restore, Tunnel, serving revision and firewall checks. The `apply` command also publishes and verifies Pages.
 
+To prepare the signed release while waiting for production bindings or the VM’s console host key, run `npm run production:bootstrap -- bundle-runtime`. The runner uses the architecture from the enrolled production candidate and the workstation signer. It builds or verifies the bundle under `FV_PRODUCTION_HOME/releases/<revision>-<architecture>`. Running `apply-runtime` from the same clean revision reuses the verified bundle.
+
 The preflight reports missing or unreadable machine credentials by name and exits with status 1 when the projection is incomplete. It uses the deployer's credential resolver, syncs the selected Vaultwarden collection when configured, and counts grants that a delegated Cloudflare issuer can provide. Use `prepare` for live account, project and sign-in provider checks. Bootstrap reports the selected backup mode.
 
 ### Resume a release blocked at preflight
@@ -42,6 +44,15 @@ Use the production runner's preflight report to route each `missing` or `invalid
 | Cloudflare account owner for the two apex zones | `CF_READ_TOKEN`, `CF_WRITE_TOKEN`, `CLOUDFLARE_PROVISION_TOKEN`, `FV_PAGES_API_TOKEN` |
 | Workforce identity provider and application registration owner | `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_CLIENT_ID`, `FV_APP_OIDC_CLIENT_ID`, `OIDC_MFA_ACR` |
 | Administrator access policy owner | `ACCESS_ADMIN_EMAILS` |
+
+To enroll the workforce bindings together, have the identity and access policy owners supply one private JSON object with the six field names in the last two rows. Use string values and a comma-separated list of administrator emails. Keep the input in an owner-only file outside the checkout or stream the object from the approved credential source.
+
+```sh
+npm run --silent production:enroll-workforce < "$workforce_bindings_file"
+npm run --silent production:bootstrap -- preflight
+```
+
+Enrollment checks the issuer's discovery document, the three distinct audience and client identifiers, the administrator email format and the assurance value format. It merges all six fields into the bound Vaultwarden item and verifies them by reading the item back. Repeating enrollment with identical values succeeds. A conflicting vault or runner value stops enrollment. Confirm the registered callbacks and the signed MFA claims with the identity provider. After preflight passes, run `npm run production:bootstrap -- apply-runtime` for a runtime release.
 
 The Cloudflare account owner can supply `FV_CF_TOKEN_ISSUER` to authorize issuance of the four dedicated Cloudflare grants. Preflight reports the outstanding grants under `delegated`. The release runner issues them during `apply`. [Cloudflare grant issuance](#generate-provider-grants)
 

@@ -1,7 +1,9 @@
-import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { prepare } from "../production-bootstrap.ts";
+import type { Architecture } from "../local-release.ts";
+import { verifyCheckoutBundle } from "../verify-release-bundle.ts";
 import { machineAccess } from "./access.ts";
 import { cloudApi } from "./discovery.ts";
 import { pinnedSshOptions } from "./ssh.ts";
@@ -32,54 +34,40 @@ const node = (
     undefined,
     timeout,
   );
-async function build(p: Production) {
-  if (await run("git", ["status", "--porcelain", "--untracked-files=normal"]))
-    throw new BootstrapError(
-      "Production release signing requires a clean runtime checkout.",
-    );
+export async function buildRuntimeBundle(p: {
+  revision: string;
+  architecture: Architecture;
+  releaseDir: string;
+  signer: string;
+  signers: string;
+}) {
   if (!(await exists(p.releaseDir))) {
     await runQuiet(
       process.execPath,
       [
         "scripts/local-release.ts",
         "--arch",
-        p.manifest.provider.architecture,
+        p.architecture,
+        "--expected-revision",
+        p.revision,
         "--out",
         p.releaseDir,
         "--signing-key",
-        p.keys.signer,
+        p.signer,
         "--allowed-signers",
-        p.keys.signers,
+        p.signers,
       ],
       {},
       7200_000,
     );
   }
-  const manifest = join(p.releaseDir, "source-manifest.json"),
-    bytes = await readFile(manifest, "utf8");
-  await run(
-    "ssh-keygen",
-    [
-      "-Y",
-      "verify",
-      "-f",
-      p.keys.signers,
-      "-I",
-      "founder-village-release",
-      "-n",
-      "fv-release-v3",
-      "-s",
-      manifest + ".sig",
-    ],
-    {},
-    bytes,
+  return verifyCheckoutBundle(
+    p.releaseDir,
+    p.signers,
+    p.architecture,
+    process.cwd(),
+    p.revision,
   );
-  z.object({
-    revision: z.literal(p.revision),
-    architecture: z.literal(p.manifest.provider.architecture),
-    version: z.literal(3),
-    distribution: z.literal("workstation"),
-  }).parse(JSON.parse(bytes));
 }
 async function frontendSource(home: string) {
   const sibling = resolve("../founder-village-frontends");
@@ -240,7 +228,13 @@ export async function deploy(p: Production, runtimeOnly = false) {
         () => frontendSource(p.home),
       );
   await stage("Signed workstation release build or verification failed.", () =>
-    build(p),
+    buildRuntimeBundle({
+      revision: p.revision,
+      architecture: p.manifest.provider.architecture,
+      releaseDir: p.releaseDir,
+      signer: p.keys.signer,
+      signers: p.keys.signers,
+    }),
   );
   const machine = await stage(
     "Access deployment service credential could not be reconciled.",

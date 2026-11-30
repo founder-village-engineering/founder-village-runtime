@@ -1,24 +1,20 @@
 import { createHash } from "node:crypto";
-import {
-  lstat,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { pinnedSshOptions } from "./production/ssh.ts";
-import { tmpdir } from "node:os";
+import {
+  readSignedRelease,
+  runtimeArtifacts,
+  verifiedArtifact,
+} from "./verify-release-bundle.ts";
 import { z } from "zod";
 import path from "node:path";
 
 const exec = promisify(execFile);
-const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const options = z
   .object({
     host: z.string().min(1),
@@ -31,17 +27,6 @@ const options = z
     config: z.string(),
   })
   .strict();
-const release = z.object({
-  version: z.literal(3),
-  distribution: z.literal("workstation"),
-  revision: z.string().regex(/^[a-f0-9]{40}$/),
-  architecture: z.enum(["amd64", "arm64"]),
-  sourceSha256: sha256,
-  binarySha256: sha256,
-  imageArchiveSha256: sha256,
-  sbomSha256: sha256,
-  runtimeArchiveSha256: sha256,
-});
 const target = z.object({
   project: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
   environment: z.enum(["staging", "production"]),
@@ -135,67 +120,8 @@ try {
   }
 
   step = "verify the independently pinned workstation signature and platform";
-  const directory = await realpath(args.releaseDirectory);
-  const signersPath = await realpath(args.allowedSigners);
-  if (signersPath.startsWith(directory + path.sep) || signersPath === directory)
-    throw new Error(
-      "release trust must be provisioned outside the artifact directory",
-    );
-  const signerStat = await lstat(args.allowedSigners);
-  if (
-    !signerStat.isFile() ||
-    signerStat.uid !== process.getuid?.() ||
-    (signerStat.mode & 0o022) !== 0
-  )
-    throw new Error("the release trust file must be owner controlled");
-  const signers = await readFile(signersPath);
-  if (
-    !/^founder-village-release namespaces="fv-release-v3" ssh-ed25519 [A-Za-z0-9+/]+={0,2}\n?$/.test(
-      signers.toString("utf8"),
-    )
-  )
-    throw new Error("pin exactly one Founder release Ed25519 signer");
-  async function artifact(name: string, limit?: number) {
-    const file = path.join(directory, name);
-    const st = await lstat(file);
-    if (!st.isFile() || (limit !== undefined && st.size > limit))
-      throw new Error("invalid release artifact");
-    return { file, size: st.size };
-  }
-  const manifest = await readFile(
-    (await artifact("source-manifest.json", 32 * 1024 * 1024)).file,
-  );
-  const signature = await readFile(
-    (await artifact("source-manifest.json.sig", 16 * 1024)).file,
-  );
-  const proof = await mkdtemp(path.join(tmpdir(), "fv-release-verify-"));
-  try {
-    await writeFile(path.join(proof, "signers"), signers, { mode: 0o600 });
-    await writeFile(path.join(proof, "signature"), signature, { mode: 0o600 });
-    const verification = exec(
-      "ssh-keygen",
-      [
-        "-Y",
-        "verify",
-        "-f",
-        path.join(proof, "signers"),
-        "-I",
-        "founder-village-release",
-        "-n",
-        "fv-release-v3",
-        "-s",
-        path.join(proof, "signature"),
-      ],
-      { timeout: 10_000 },
-    );
-    verification.child.stdin?.on("error", () => {});
-    verification.child.stdin?.end(manifest);
-    await verification;
-  } finally {
-    await rm(proof, { force: true, recursive: true });
-  }
-  const metadata = release.parse(JSON.parse(manifest.toString()));
-  if (metadata.architecture !== arch) throw new Error("wrong release platform");
+  const { directory, manifest, signature, signers, metadata } =
+    await readSignedRelease(args.releaseDirectory, args.allowedSigners, arch);
   const bytes = new Map<string, Buffer>([
     ["runtime.json", config],
     ["source-manifest.json", manifest],
@@ -208,29 +134,9 @@ try {
   );
   let upload = 0;
   let unpacked = 0;
-  for (const [name, want] of [
-    ["source.tar", metadata.sourceSha256],
-    ["fv", metadata.binarySha256],
-    ["runtime.tar", metadata.runtimeArchiveSha256],
-    ["sbom.cdx.json", metadata.sbomSha256],
-    ["image.tar", metadata.imageArchiveSha256],
-  ] as const) {
-    const { file, size } = await artifact(name);
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(file)) hash.update(chunk);
-    if (hash.digest("hex") !== want)
-      throw new Error("artifact checksum mismatch");
-    if (name === "fv") {
-      const header = (await readFile(file)).subarray(0, 64);
-      if (
-        header.length < 64 ||
-        header.readUInt32BE(0) !== 0x7f454c46 ||
-        header[4] !== 2 ||
-        header[5] !== 1 ||
-        header.readUInt16LE(18) !== (arch === "arm64" ? 183 : 62)
-      )
-        throw new Error("wrong native binary platform");
-    }
+  for (const [name, field] of Object.entries(runtimeArtifacts)) {
+    const want = metadata[field];
+    const { file, size } = await verifiedArtifact(directory, name, want, arch);
     hashes.set(name, want);
     paths.set(name, file);
     upload += size;

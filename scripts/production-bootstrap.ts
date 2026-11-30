@@ -15,6 +15,7 @@ import {
   cloudApi,
   cloudBinding,
   credentialPreflight,
+  enrolledCandidate,
   launcherHash,
   loadInputs,
   oidcSettings,
@@ -39,7 +40,7 @@ import {
   useVaultwardenBindings,
   workstationDirectory,
 } from "./production/workstation.ts";
-import { deploy } from "./production/deploy.ts";
+import { buildRuntimeBundle, deploy } from "./production/deploy.ts";
 import { issueGrants } from "./production/authority.ts";
 import { openProductionVault } from "./production/vaultwarden.ts";
 
@@ -55,6 +56,15 @@ async function bindVm(rootDir: string, home: string, work: string) {
     "Hetzner candidate identity or dedicated-project audit failed.",
     () => providerBinding(rootDir, work, home, bearer),
   );
+}
+
+async function releaseTarget(home: string, architecture: "amd64" | "arm64") {
+  const revision = z
+    .string()
+    .regex(/^[a-f0-9]{40}$/)
+    .parse(await run("git", ["rev-parse", "HEAD"]));
+  const releaseDir = join(home, "releases", revision + "-" + architecture);
+  return { revision, releaseDir, architecture };
 }
 
 export async function prepare(
@@ -187,14 +197,9 @@ export async function prepare(
     ];
   await publish(file, json(manifest), true);
   await run("bin/fv", ["--config", file, "validate"]);
-  const revision = z
-    .string()
-    .regex(/^[a-f0-9]{40}$/)
-    .parse(await run("git", ["rev-parse", "HEAD"]));
-  const releaseDir = join(
+  const { revision, releaseDir } = await releaseTarget(
     home,
-    "releases",
-    revision + "-" + server.provider.architecture,
+    server.provider.architecture,
   );
   const ipv4 = server.provider.existing_server.ipv4,
     ssh = manifest.cloudflare.ssh_domain;
@@ -278,18 +283,19 @@ async function main() {
       "preflight",
       "init",
       "ssh-pin",
+      "bundle-runtime",
       "prepare",
       "apply",
       "apply-runtime",
     ].includes(action)
   )
     throw new BootstrapError(
-      "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|prepare|apply|apply-runtime",
+      "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|bundle-runtime|prepare|apply|apply-runtime",
     );
   const vault = await openProductionVault();
   const stored = vault && (await vault.read()).values;
   useVaultwardenBindings(stored ?? new Map());
-  if (action !== "init" && action !== "ssh-pin") {
+  if (["preflight", "prepare", "apply", "apply-runtime"].includes(action)) {
     const report = await credentialPreflight();
     if (action === "preflight" || !report.credentialProjectionComplete) {
       process.stdout.write(
@@ -303,7 +309,7 @@ async function main() {
     }
   }
   process.chdir(root);
-  if (action !== "init")
+  if (action !== "init" && action !== "bundle-runtime")
     await stage("Could not build the workstation release CLI.", () =>
       runQuiet(
         "cargo",
@@ -338,6 +344,31 @@ async function main() {
     console.log("Production workstation identities ready.");
     if (action === "init") return;
     await privateDirectory(join(home, "releases"));
+    if (action === "bundle-runtime") {
+      const candidate = await enrolledCandidate(root);
+      if (!candidate)
+        throw new BootstrapError(
+          "A pinned production candidate is required to select the release architecture.",
+        );
+      const target = await releaseTarget(home, candidate.provider.architecture);
+      await stage(
+        "Signed workstation release build or verification failed.",
+        () =>
+          buildRuntimeBundle({
+            ...target,
+            signer: keys.signer,
+            signers: keys.signers,
+          }),
+      );
+      console.log(
+        "Verified workstation release " +
+          target.revision +
+          " for Linux " +
+          target.architecture +
+          ".",
+      );
+      return;
+    }
     const prepareGeneration = (issue: boolean) =>
       withWork((work) => prepare(root, home, work, keys, issue));
     const applying = action === "apply" || action === "apply-runtime";

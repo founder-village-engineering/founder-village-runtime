@@ -10,13 +10,14 @@ if (
     "preflight",
     "init",
     "ssh-pin",
+    "bundle-runtime",
     "prepare",
     "apply",
     "apply-runtime",
   ].includes(action)
 ) {
   console.error(
-    "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|prepare|apply|apply-runtime",
+    "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|bundle-runtime|prepare|apply|apply-runtime",
   );
   process.exit(2);
 }

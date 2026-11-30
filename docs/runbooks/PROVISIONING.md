@@ -48,6 +48,15 @@ Read the host's Ed25519 public key in the Hetzner Console using `cat /etc/ssh/ss
 
 For the production workstation, enroll the console-verified public key as `FV_SSH_HOST_PUBLIC_KEY` in the Founder Village Vaultwarden bindings or the protected runner mount. The `ssh-pin` action uses the existing Hetzner project grant to audit the bound VM and write the private direct SSH pin. It can run before the Cloudflare and OIDC bindings are available. It also accepts the authenticated host key labels installed by the trusted VM factory.
 
+If the console-verified public key is in an owner-only workstation file, use its absolute path for the first enrollment. After the target audit succeeds, the vault import preserves the binding for other release runners.
+
+```sh
+FV_SSH_HOST_PUBLIC_KEY_FILE="$verified_host_key_file" npm run --silent production:bootstrap -- ssh-pin &&
+  FV_SSH_HOST_PUBLIC_KEY_FILE="$verified_host_key_file" npm run --silent production:vault -- import
+```
+
+With the key enrolled in Vaultwarden, verify the binding and the operator session.
+
 ```sh
 npm run production:bootstrap -- ssh-pin
 founder-village-01 'hostname -s && sudo -n true'

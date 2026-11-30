@@ -203,19 +203,21 @@ export function hostKeyFromLabels(labels: Record<string, string>) {
       ),
   );
 }
+export async function enrolledCandidate(root: string) {
+  const file = join(root, "config/candidate.private.json");
+  const provided =
+    (await credential("FV_HETZNER_CANDIDATE")) ??
+    ((await exists(file)) ? await privateText(file) : undefined);
+  return provided ? candidateSchema.parse(JSON.parse(provided)) : undefined;
+}
+
 export async function providerBinding(
   root: string,
   work: string,
   home: string,
   bearer: string,
 ) {
-  const file = join(root, "config/candidate.private.json");
-  const provided =
-    (await credential("FV_HETZNER_CANDIDATE")) ??
-    ((await exists(file)) ? await privateText(file) : undefined);
-  const saved = provided
-    ? candidateSchema.parse(JSON.parse(provided))
-    : undefined;
+  const saved = await enrolledCandidate(root);
   const name =
     saved?.project ??
     shortName.parse(

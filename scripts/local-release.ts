@@ -161,7 +161,7 @@ function hash(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-async function hashFile(path: string): Promise<string> {
+export async function hashFile(path: string): Promise<string> {
   const digest = createHash("sha256");
   for await (const chunk of createReadStream(path)) digest.update(chunk);
   return digest.digest("hex");
@@ -304,7 +304,7 @@ export function assertNativeElf(header: Buffer, architecture: Architecture) {
   }
 }
 
-function readPrefix(path: string, bytes: number, offset = 0): Buffer {
+export function readPrefix(path: string, bytes: number, offset = 0): Buffer {
   const fd = openSync(path, "r");
   try {
     const buffer = Buffer.alloc(bytes);
@@ -681,7 +681,7 @@ function checkTrustPath(
 
 const usage = [
   "npm run release:local -- --arch amd64|arm64 --out NEW_DIRECTORY",
-  "  --signing-key ED25519_KEY --allowed-signers TRUST_FILE [--allow-dirty]",
+  "  --signing-key ED25519_KEY --allowed-signers TRUST_FILE [--allow-dirty | --expected-revision SHA]",
 ].join("\n");
 
 async function main() {
@@ -693,6 +693,7 @@ async function main() {
       "signing-key": { type: "string" },
       "allowed-signers": { type: "string" },
       "allow-dirty": { type: "boolean" },
+      "expected-revision": { type: "string" },
       help: { type: "boolean" },
     },
   }) as { values: Record<string, string | boolean | undefined> };
@@ -791,6 +792,14 @@ async function main() {
       sourceKind,
       files: allFiles,
     } = snapshot(root, staged, values["allow-dirty"] === true);
+    if (
+      values["expected-revision"] !== undefined &&
+      (sourceKind !== "git-commit" ||
+        checkoutRevision !== values["expected-revision"])
+    )
+      throw new ReleaseError(
+        "The captured source differs from the selected release revision.",
+      );
     console.log("Scanning the exact captured checkout.");
     scanSnapshot(staged);
     // Keep the full checked build input for local review. Remote bootstrap
