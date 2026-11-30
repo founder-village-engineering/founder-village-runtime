@@ -24,12 +24,26 @@ SELECT EXISTS (SELECT 1 FROM component c JOIN realm r ON r.id=c.realm_id JOIN co
 async function restoreCheck(
   file: string,
   image: string,
+  tag: string,
   arch: string,
   identity: string,
 ) {
   const name = "fv-identity-restore-" + randomUUID();
   const docker = (args: string[], input?: string) =>
     run("docker", args, {}, input, 900000);
+  const actual = await docker([
+    "image",
+    "inspect",
+    "--platform",
+    "linux/" + arch,
+    "--format",
+    "{{.Id}}",
+    tag,
+  ]);
+  if (actual !== image)
+    throw new Error(
+      "Local restore image differs from signed deployment image.",
+    );
   await docker([
     "run",
     "--pull",
@@ -46,13 +60,21 @@ async function restoreCheck(
     "/var/lib/postgresql/data:rw,size=512m",
     "-e",
     "POSTGRES_HOST_AUTH_METHOD=trust",
-    pgImage.parse(image),
+    tag,
   ]);
   try {
     let ready = false;
     for (let i = 0; i < 90; i++) {
       try {
-        await docker(["exec", name, "pg_isready", "-U", "postgres"]);
+        await docker([
+          "exec",
+          name,
+          "pg_isready",
+          "-h",
+          "127.0.0.1",
+          "-U",
+          "postgres",
+        ]);
         ready = true;
         break;
       } catch {
@@ -134,7 +156,11 @@ export async function backupIdentity(
   const backups = join(dir, "backups");
   await privateDirectory(backups);
   const active = z
-    .object({ image: pgImage, architecture: z.literal(host.architecture) })
+    .object({
+      image: pgImage,
+      tag: z.string().regex(/^fv-identity-postgres:[0-9a-f]{24}$/),
+      architecture: z.literal(host.architecture),
+    })
     .parse(JSON.parse(await privateText(join(dir, "database-image.json"))));
   const identity =
     process.env.FV_BACKUP_AGE_IDENTITY_FILE ??
@@ -147,7 +173,13 @@ export async function backupIdentity(
     const file = join(backups, saved.id);
     if ((await hashFile(file)) !== saved.sha256)
       throw new Error("Stored encrypted backup checksum changed.");
-    await restoreCheck(file, active.image, host.architecture, identity);
+    await restoreCheck(
+      file,
+      active.image,
+      active.tag,
+      host.architecture,
+      identity,
+    );
     return;
   }
   const recipient = z
@@ -170,7 +202,13 @@ export async function backupIdentity(
       900000,
       createWriteStream(temp, { flags: "wx", mode: 0o600 }),
     );
-    await restoreCheck(temp, active.image, host.architecture, identity);
+    await restoreCheck(
+      temp,
+      active.image,
+      active.tag,
+      host.architecture,
+      identity,
+    );
     await rename(temp, file);
     await publish(
       receipt,

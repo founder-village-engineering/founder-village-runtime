@@ -7,6 +7,10 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import {
+  identityOrigin,
+  publicIdentityRequest,
+} from "./identity/public-request.ts";
+import {
   customOriginFields,
   featureFrontendsSchema,
   frontends,
@@ -148,7 +152,9 @@ function browserSettings(profile: Profile, slug: string) {
 }
 
 function request(url: URL | string, init?: RequestInit): Promise<Response> {
-  return fetch(url, {
+  const send =
+    new URL(url).origin === identityOrigin ? publicIdentityRequest : fetch;
+  return send(url, {
     ...init,
     redirect: "manual",
     credentials: "omit",

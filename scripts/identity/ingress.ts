@@ -1,5 +1,5 @@
-import { resolve4 } from "node:dns/promises";
-import { get } from "node:https";
+import { publicIdentityRequest } from "./public-request.ts";
+import { boundedJson } from "../../packages/observability/http.ts";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -79,39 +79,9 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 
 async function checkPublic(verifyIssuer: boolean) {
   const base = "https://" + hostname;
-  // A new record can reach DNS before a workstation's negative getaddrinfo
-  // cache expires. Keep the hostname for both TLS verification and Host.
-  const [address] = await resolve4(hostname);
-  if (!address) throw new Error("Identity hostname is missing from DNS.");
   const probe = (path: string) =>
-    new Promise<{ status: number; body: string }>((resolve, reject) => {
-      const request = get(
-        base + path,
-        {
-          family: 4,
-          lookup: (_host, _options, callback) => callback(null, address, 4),
-          headers: { "cache-control": "no-cache" },
-          signal: AbortSignal.timeout(15000),
-        },
-        (res) => {
-          const chunks: Buffer[] = [];
-          let size = 0;
-          res.on("data", (data: Buffer) => {
-            size += data.length;
-            if (size > 256 * 1024)
-              res.destroy(new Error("Oversized identity response."));
-            else chunks.push(data);
-          });
-          res.once("error", reject);
-          res.once("end", () =>
-            resolve({
-              status: res.statusCode ?? 0,
-              body: Buffer.concat(chunks).toString("utf8"),
-            }),
-          );
-        },
-      );
-      request.once("error", reject);
+    publicIdentityRequest(base + path, {
+      headers: { "cache-control": "no-cache" },
     });
   await Promise.all(
     [
@@ -120,6 +90,7 @@ async function checkPublic(verifyIssuer: boolean) {
       "/metrics",
     ].map(async (path) => {
       const res = await probe(path);
+      await res.body?.cancel();
       if (res.status !== 404)
         throw new Error("Private identity path was not denied.");
     }),
@@ -131,12 +102,12 @@ async function checkPublic(verifyIssuer: boolean) {
   z.object({
     issuer: z.literal(base + issuerPath),
     jwks_uri: z.literal(base + jwksPath),
-  }).parse(JSON.parse(discovery.body));
+  }).parse(await boundedJson(discovery, 256 * 1024));
   const certs = await probe(jwksPath);
   if (certs.status !== 200) throw new Error("Signing keys are unavailable.");
   z.object({
     keys: z.array(z.object({ kid: z.string().min(1) })).min(1),
-  }).parse(JSON.parse(certs.body));
+  }).parse(await boundedJson(certs, 256 * 1024));
 }
 
 async function main() {

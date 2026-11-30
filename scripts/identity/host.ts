@@ -179,6 +179,7 @@ async function apply(dir: string, home: string, host: Host) {
       join(dir, "database-image.json"),
       JSON.stringify({
         image: images.ids.postgres,
+        tag: images.pg,
         architecture: host.architecture,
       }) + "\n",
       true,

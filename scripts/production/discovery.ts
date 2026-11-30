@@ -11,6 +11,10 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import {
+  identityOrigin,
+  publicIdentityRequest,
+} from "../identity/public-request.ts";
 import { boundedJson } from "../../packages/observability/http.ts";
 import {
   frontends,
@@ -82,11 +86,16 @@ export const apexZones = productionOrigins(
   .map((origin) => new URL(origin).hostname)
   .filter((name) => !name.endsWith(".pages.dev"));
 export async function getJson(url: string, bearer?: string) {
-  const res = await fetch(url, {
-    redirect: "error",
-    signal: AbortSignal.timeout(15_000),
-    headers: bearer ? { authorization: "Bearer " + token.parse(bearer) } : {},
-  });
+  const res =
+    !bearer && new URL(url).origin === identityOrigin
+      ? await publicIdentityRequest(url)
+      : await fetch(url, {
+          redirect: "error",
+          signal: AbortSignal.timeout(15_000),
+          headers: bearer
+            ? { authorization: "Bearer " + token.parse(bearer) }
+            : {},
+        });
   if (!res.ok) {
     await res.body?.cancel();
     throw new Error("Provider read failed");

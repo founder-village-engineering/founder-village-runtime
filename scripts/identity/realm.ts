@@ -12,7 +12,7 @@ import {
 } from "../../packages/keycloak/realm.ts";
 import { boundedJson } from "../../packages/observability/http.ts";
 
-export const identityOrigin = "https://id.foundervillage.org";
+import { identityOrigin, publicIdentityRequest } from "./public-request.ts";
 const primary = frontends.find(
   (frontend) => frontend.id === "founder-village-app",
 );
@@ -24,12 +24,7 @@ export const realm = keycloakRealm({
 
 export async function verifyPublicRealm() {
   const expected = keycloakBindings(identityOrigin);
-  const get = (url: string | URL) =>
-    fetch(url, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(12_000),
-    });
-  const discovery = await get(
+  const discovery = await publicIdentityRequest(
     expected.OIDC_ISSUER + "/.well-known/openid-configuration",
   );
   if (!discovery.ok) throw new Error("Discovery is unavailable.");
@@ -45,7 +40,7 @@ export async function verifyPublicRealm() {
       .array(z.string())
       .refine((v) => v.includes("RS256")),
   }).parse(await boundedJson(discovery));
-  const jwks = await get(expected.OIDC_JWKS_URL);
+  const jwks = await publicIdentityRequest(expected.OIDC_JWKS_URL);
   if (!jwks.ok) throw new Error("Realm keys are unavailable.");
   z.object({
     keys: z
@@ -78,7 +73,7 @@ export async function verifyPublicRealm() {
         code_challenge_method: "S256",
         code_challenge: randomBytes(32).toString("base64url"),
       }).toString();
-      const result = await get(url);
+      const result = await publicIdentityRequest(url);
       await result.body?.cancel();
       if (result.status !== 302 && result.status !== 303)
         throw new Error("Registered client or callback was rejected.");

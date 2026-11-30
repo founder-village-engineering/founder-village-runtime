@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package.json package-lock.json tsconfig.json ./
 COPY services/admin-web/package.json services/admin-web/package.json
 RUN npm ci
-COPY config/applications.json config/frontends.json config/
+COPY config/applications.json config/frontends.json config/production.example.json config/
 COPY packages packages
 COPY services services
 COPY scripts scripts
