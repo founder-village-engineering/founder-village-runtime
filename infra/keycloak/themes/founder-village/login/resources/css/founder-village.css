@@ -37,7 +37,10 @@
     radial-gradient(ellipse at 75% 18%, #1c34248a, transparent 65%),
     linear-gradient(#c8f77b09 1px, transparent 1px),
     linear-gradient(90deg, #c8f77b09 1px, transparent 1px);
-  background-size: auto, 48px 48px, 48px 48px;
+  background-size:
+    auto,
+    48px 48px,
+    48px 48px;
   background-repeat: no-repeat, repeat, repeat;
 }
 
@@ -131,13 +134,46 @@ div.pf-v5-c-login__main-header:has(.pf-v5-c-login__main-header-utilities) {
   padding: 0;
 }
 
+.fv-auth-mode {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem;
+  margin-bottom: 1.4rem;
+  padding: 0.25rem;
+  border: 1px solid var(--fv-border);
+  border-radius: 0.75rem;
+  background: var(--fv-field);
+}
+
+.fv-auth-mode > * {
+  display: grid;
+  min-height: 2.75rem;
+  place-items: center;
+  padding: 0.4rem;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  font-weight: 650;
+  text-align: center;
+}
+
+.fv-auth-mode a:hover {
+  background: var(--fv-raised);
+}
+
+.fv-auth-mode [aria-current="page"] {
+  border-color: var(--fv-control-border);
+  color: var(--fv-text);
+  background: var(--fv-raised);
+}
+
 .pf-v5-c-login__main-footer-band {
   padding: 1rem 0 0;
   color: var(--fv-muted);
   background: transparent;
 }
 
-.pf-v5-c-form__label, .pf-v5-c-check__label {
+.pf-v5-c-form__label,
+.pf-v5-c-check__label {
   color: var(--fv-text);
 }
 
@@ -188,7 +224,8 @@ div.pf-v5-c-login__main-header:has(.pf-v5-c-login__main-header-utilities) {
   pointer-events: none;
 }
 
-.pf-v5-c-input-group__item:has(+ .pf-v5-c-input-group__item) .pf-v5-c-form-control {
+.pf-v5-c-input-group__item:has(+ .pf-v5-c-input-group__item)
+  .pf-v5-c-form-control {
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
@@ -226,15 +263,18 @@ div.pf-v5-c-login__main-header:has(.pf-v5-c-login__main-header-utilities) {
   color: var(--fv-text);
 }
 
-a, .pf-v5-c-button.pf-m-link {
+a,
+.pf-v5-c-button.pf-m-link {
   color: var(--fv-accent);
 }
 
-.kc-feedback-text.pf-m-error, .pf-v5-c-form-control__icon.pf-m-status {
+.kc-feedback-text.pf-m-error,
+.pf-v5-c-form-control__icon.pf-m-status {
   color: var(--fv-danger);
 }
 
-:focus-visible, .pf-v5-c-form-control:has(> :focus-visible) {
+:focus-visible,
+.pf-v5-c-form-control:has(> :focus-visible) {
   outline: 2px solid var(--fv-accent) !important;
   outline-offset: 2px;
 }

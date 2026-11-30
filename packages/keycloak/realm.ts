@@ -65,8 +65,15 @@ function subflow(
   flowAlias: string,
   priority: number,
   requirement: Requirement,
+  authenticator?: string,
 ) {
-  return { flowAlias, priority, requirement, authenticatorFlow: true };
+  return {
+    flowAlias,
+    priority,
+    requirement,
+    authenticatorFlow: true,
+    authenticator,
+  };
 }
 
 function flow(
@@ -76,14 +83,57 @@ function flow(
   )[],
   topLevel = false,
   id?: string,
+  providerId = "basic-flow",
 ) {
   return {
     alias,
     id,
-    providerId: "basic-flow",
+    providerId,
     builtIn: false,
     topLevel,
     authenticationExecutions,
+  };
+}
+
+export function memberRegistration(memberClientId: string) {
+  const registrationFlow = "FV member registration";
+  const memberOnly = "FV member registration client";
+  const form = "FV registration form";
+  const clientCondition = {
+    alias: "FV only the member client can register",
+    config: { client_scope: memberClientId, negate: "false" },
+  };
+  return {
+    settings: {
+      registrationFlow,
+      registrationAllowed: true,
+      registrationEmailAsUsername: true,
+      passwordPolicy: "length(12)",
+    },
+    clientCondition,
+    flows: [
+      // A false condition skips the sole registration subflow, leaving the request unsatisfied.
+      flow(registrationFlow, [subflow(memberOnly, 10, "CONDITIONAL")], true),
+      flow(memberOnly, [
+        execution(
+          "conditional-client-scope",
+          10,
+          "REQUIRED",
+          clientCondition.alias,
+        ),
+        subflow(form, 20, "REQUIRED", "registration-page-form"),
+      ]),
+      flow(
+        form,
+        [
+          execution("registration-user-creation", 10),
+          execution("registration-password-action", 20),
+        ],
+        false,
+        undefined,
+        "form-flow",
+      ),
+    ],
   };
 }
 
@@ -129,6 +179,7 @@ export function keycloakRealm({
   ]);
   const admin = publicClient(adminClientId, [exactOrigin(adminOrigin)]);
   const adminFlowId = "2046c9f5-eac7-46f4-9ad0-e63bee56dea0";
+  const registration = memberRegistration(memberClientId);
   return {
     realm: KEYCLOAK_REALM,
     enabled: true,
@@ -136,7 +187,7 @@ export function keycloakRealm({
     loginTheme: "founder-village",
     sslRequired: "external",
     bruteForceProtected: true,
-    registrationAllowed: false,
+    ...registration.settings,
     resetPasswordAllowed: false,
     editUsernameAllowed: false,
     loginWithEmailAllowed: true,
@@ -150,6 +201,7 @@ export function keycloakRealm({
     webAuthnPolicyUserVerificationRequirement: "required",
     browserFlow: "FV member browser",
     authenticationFlows: [
+      ...registration.flows,
       flow(
         "FV member browser",
         [
@@ -196,6 +248,7 @@ export function keycloakRealm({
       ]),
     ],
     authenticatorConfig: [
+      registration.clientCondition,
       {
         alias: "FV fresh WebAuthn",
         config: { "loa-condition-level": "2", "loa-max-age": "0" },

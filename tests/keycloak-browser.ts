@@ -14,6 +14,7 @@ import { chromium, type Browser, type Page } from "@playwright/test";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { adminAssurance } from "../packages/auth/index.ts";
 import { buildLoginTheme } from "../scripts/identity/host-theme.ts";
+import { configureMemberRegistration } from "../scripts/identity/registration.ts";
 import {
   KEYCLOAK_REALM,
   KEYCLOAK_ADMIN_CLIENT,
@@ -21,6 +22,7 @@ import {
   KEYCLOAK_API_AUDIENCE,
   KEYCLOAK_MFA_ACR,
   keycloakRealm,
+  memberRegistration,
 } from "../packages/keycloak/realm.ts";
 
 const token = () => randomBytes(32).toString("base64url");
@@ -28,6 +30,7 @@ let memberOrigin: string, adminOrigin: string;
 const password = token();
 const username = "key-proof";
 const container = "fv-keycloak-browser-" + randomUUID();
+const existingRealm = process.argv.includes("--existing-realm");
 let stage = "provider startup";
 
 function docker(...args: string[]) {
@@ -145,6 +148,7 @@ async function verifyBrowser(browser: Browser, issuer: string) {
   stage = "password-only administrator denial";
   const weak = transaction(issuer, true);
   await page.goto(weak.url.href);
+  assert.equal(await page.locator(".fv-auth-mode").count(), 0);
   await enterPassword(page, "password-only");
   // Existing credentials are required. Never treat a timeout or new-key enrollment as denial.
   await page.waitForFunction(
@@ -210,6 +214,127 @@ async function verifyBrowser(browser: Browser, issuer: string) {
   }
 }
 
+async function verifyRegistration(browser: Browser, issuer: string) {
+  stage = "administrator registration denial";
+  const admin = transaction(issuer, true);
+  admin.url.searchParams.set("prompt", "create");
+  const page = await browser.newPage({
+    locale: "pt-BR",
+    viewport: { width: 375, height: 812 },
+  });
+  page.setDefaultTimeout(12_000);
+  const refused = await page.goto(admin.url.href);
+  assert.ok(refused && refused.status() >= 400);
+  assert.equal(await page.locator("#kc-register-form").count(), 0);
+
+  stage = "open the member sign-in screen in Portuguese";
+  const member = transaction(issuer, false);
+  member.url.searchParams.set("ui_locales", "pt-BR");
+  await page.goto(member.url.href);
+  stage = "open registration from the Portuguese sign-in screen";
+  await page.getByRole("link", { name: "Criar conta", exact: true }).click();
+  await page.locator("#kc-register-form").waitFor();
+  stage = "return to sign-in from registration";
+  await page.getByRole("link", { name: "Entrar", exact: true }).click();
+  await page.locator("#kc-form-login").waitFor();
+  stage = "switch the member interface to English";
+  const options = page.locator("#login-select-toggle option");
+  const english = await options.evaluateAll((entries) =>
+    entries.findIndex(
+      (option) =>
+        new URL(
+          (option as HTMLOptionElement).value,
+          location.origin,
+        ).searchParams.get("kc_locale") === "en",
+    ),
+  );
+  assert.notEqual(
+    english,
+    -1,
+    "English must be available in the language selector",
+  );
+  await page.locator("#login-select-toggle").selectOption({ index: english });
+  stage = "open registration from the English sign-in screen";
+  await page.getByRole("link", { name: "Sign up", exact: true }).click();
+  await page.getByRole("heading", { name: "Create your account" }).waitFor();
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+
+  stage = "member registration and PKCE exchange";
+  const email = "new-member@example.test";
+  const form = page.locator("#kc-register-form");
+  assert.equal(await form.locator("#username").count(), 0);
+  await form.locator("#firstName").fill("New");
+  await form.locator("#lastName").fill("Member");
+  await form.locator("#email").fill(email);
+  await form.locator("#password").fill(password);
+  await form.locator("#password-confirm").fill(password);
+  await form.getByRole("button", { name: "Create account" }).click();
+  const created = await exchange(page, issuer, member);
+  const keys = createRemoteJWKSet(
+    new URL(issuer + "/protocol/openid-connect/certs"),
+  );
+  const { payload } = await jwtVerify(created.access_token, keys, {
+    issuer,
+    audience: KEYCLOAK_API_AUDIENCE,
+    algorithms: ["RS256"],
+  });
+  assert.equal(payload.azp, KEYCLOAK_MEMBER_CLIENT);
+
+  stage = "sign in with the new email address";
+  await page.context().clearCookies();
+  const returning = transaction(issuer, false);
+  await page.goto(returning.url.href);
+  await enterPassword(page, email);
+  const signedIn = await exchange(page, issuer, returning);
+  const verified = await jwtVerify(signedIn.access_token, keys, {
+    issuer,
+    audience: KEYCLOAK_API_AUDIENCE,
+    algorithms: ["RS256"],
+  });
+  assert.equal(verified.payload.sub, payload.sub);
+  await page.context().close();
+}
+
+async function migrateExistingRealm(issuer: string) {
+  const base = new URL(issuer).origin;
+  const response = await fetch(
+    base + "/realms/master/protocol/openid-connect/token",
+    {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "password",
+        client_id: "admin-cli",
+        username: "synthetic-operator",
+        password,
+      }),
+    },
+  );
+  assert.ok(response.ok);
+  const { access_token } = (await response.json()) as { access_token: string };
+  await configureMemberRegistration(async (path, method, body) => {
+    const result = await fetch(
+      base + "/admin/realms/" + KEYCLOAK_REALM + path,
+      {
+        method,
+        headers: {
+          Authorization: "Bearer " + access_token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    assert.ok(
+      result.ok,
+      `Realm update rejected ${method ?? "GET"} ${path.split("/").length} (${result.status})`,
+    );
+    if (result.status === 200) return result.json() as Promise<unknown>;
+  }, true);
+}
+
 async function main() {
   const dir = await mkdtemp(join(tmpdir(), "fv-keycloak-browser-"));
   const callback = createServer((req, res) => {
@@ -243,6 +368,19 @@ async function main() {
       sslRequired: "none",
       users: [user(username, true), user("password-only", false)],
     };
+    if (existingRealm) {
+      const registration = memberRegistration(KEYCLOAK_MEMBER_CLIENT);
+      realm.registrationAllowed = false;
+      realm.registrationEmailAsUsername = false;
+      realm.registrationFlow = "registration";
+      realm.passwordPolicy = "";
+      realm.authenticationFlows = realm.authenticationFlows.filter(
+        ({ alias }) => !registration.flows.some((flow) => flow.alias === alias),
+      );
+      realm.authenticatorConfig = realm.authenticatorConfig.filter(
+        ({ alias }) => alias !== registration.clientCondition.alias,
+      );
+    }
     const realmFile = join(dir, KEYCLOAK_REALM + "-realm.json");
     await writeFile(realmFile, JSON.stringify(realm), { mode: 0o644 });
     const themeDir = join(dir, "theme");
@@ -268,7 +406,15 @@ async function main() {
             image,
             command: ["start-dev", "--import-realm"],
             network_mode: "bridge",
-            environment: { KC_HOSTNAME_STRICT: "false" },
+            environment: {
+              KC_HOSTNAME_STRICT: "false",
+              ...(existingRealm
+                ? {
+                    KC_BOOTSTRAP_ADMIN_USERNAME: "synthetic-operator",
+                    KC_BOOTSTRAP_ADMIN_PASSWORD: password,
+                  }
+                : {}),
+            },
             volumes: [
               {
                 type: "bind",
@@ -324,10 +470,17 @@ async function main() {
         throw new Error("Keycloak did not become ready");
       await sleep(500);
     }
+    if (existingRealm) {
+      stage = "apply the member signup flow to an existing realm";
+      await migrateExistingRealm(issuer);
+      stage = "verify a repeated configuration run";
+      await migrateExistingRealm(issuer);
+    }
     browser = await chromium.launch();
     await verifyBrowser(browser, issuer);
+    await verifyRegistration(browser, issuer);
     console.log(
-      "Verified Keycloak member API token, password-only admin denial and two fresh WebAuthn admin sign-ins.",
+      "Verified Keycloak registration, returning member sign-in, administrator registration and password-only denial, and two fresh WebAuthn admin sign-ins.",
     );
   } finally {
     callback.close();
@@ -343,7 +496,12 @@ main().catch((error: unknown) => {
     "Keycloak browser verification failed during " +
       stage +
       " (" +
-      (error instanceof Error ? error.name : "error") +
+      (error instanceof Error
+        ? stage.includes("configuration") ||
+          stage.startsWith("apply the member")
+          ? error.message
+          : error.name
+        : "error") +
       ")",
   );
   process.exitCode = 1;

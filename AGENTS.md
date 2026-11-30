@@ -7,6 +7,7 @@
 > immediately rotate anything that may have been exposed.
 
 - Use the [public repository security skill](.agents/skills/public-repo-security/SKILL.md) and pass `npm run security:scan -- --staged` before committing.
+- This repository owns the APIs, server-side authorization, application databases, frontend origin registrations, and shared TypeScript contracts. The sibling frontends repository owns the apps that consume those interfaces and their Cloudflare Pages releases. Read the [frontends' AGENTS.md](../founder-village-frontends/AGENTS.md) when changing an interface used by a frontend. When a shared contract changes, run `npm run frontend-contracts:sync -- --app <slug>` and verify the affected frontend against the updated contract.
 - Author application and automation code in TypeScript (`.ts`/`.tsx`) and host/runtime control code in Rust. Do not create JavaScript or MJS source files. TypeScript source imports use `.ts`; compiler/browser output stays ignored.
 - `config/applications.json` is the namespace registry. Preserve the exact PostgreSQL and Hasura source names: `founder-village`, `founder-farm`, `founder-cafe`, and `founder-residences`. Application selection must not replace server-side membership checks.
 - Never copy Archlife secrets, production data, deployment state, or application-specific behavior. Preserve unrelated worktrees and running services.

@@ -268,7 +268,7 @@ async function apply(dir: string, home: string, host: Host) {
       () => identitySsh(host, "sudo -n bash -s", install),
     );
     await stage(
-      "Private realm login theme selection or verification failed.",
+      "Private realm theme or member registration configuration failed.",
       () => verifyOperator(home, host, true),
     );
     await publish(

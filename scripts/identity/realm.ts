@@ -8,6 +8,7 @@ import {
   productionOrigins,
 } from "../../packages/frontends/index.ts";
 import {
+  KEYCLOAK_MEMBER_CLIENT,
   keycloakBindings,
   keycloakRealm,
 } from "../../packages/keycloak/realm.ts";
@@ -35,6 +36,9 @@ async function verifyLoginForm(authorization: URL) {
   const html = await response.text();
   if (!html.includes('id="kc-form-login"'))
     throw new Error("Keycloak did not render the credential form.");
+  const member = url.searchParams.get("client_id") === KEYCLOAK_MEMBER_CLIENT;
+  if (html.includes('class="fv-auth-mode"') !== member)
+    throw new Error("Unexpected sign-up navigation on the sign-in page.");
   const stylesheet = "css/founder-village.css";
   const links = Array.from(
     html.matchAll(/<link\b[^>]*\bhref="([^"]+)"/gi),
@@ -63,6 +67,14 @@ async function verifyLoginForm(authorization: URL) {
     !expected.equals(await asset.bytes())
   )
     throw new Error("The public login stylesheet differs from the release.");
+
+  url.searchParams.set("prompt", "create");
+  const registration = await publicIdentityRequest(url);
+  const hasForm = (await registration.text()).includes('id="kc-register-form"');
+  if (
+    member ? !registration.ok || !hasForm : registration.status < 400 || hasForm
+  )
+    throw new Error("Unexpected public registration response.");
 }
 
 export async function verifyPublicRealm() {
@@ -149,7 +161,7 @@ if (
     await verifyPublicRealm().then(
       () =>
         console.log(
-          "Verified production issuer, signing keys, registered callbacks and the published login theme for both clients.",
+          "Verified production issuer, signing keys, callbacks, sign-in theme, member sign-up and administrator sign-up denial.",
         ),
       () => {
         console.error(

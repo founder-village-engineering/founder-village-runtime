@@ -39,7 +39,8 @@ test("Keycloak binds clients to distinct exact callbacks, S256 and the member AP
       (mapper) => mapper.protocolMapper !== "oidc-audience-mapper",
     ),
   );
-  assert.equal(realm.registrationAllowed, false);
+  assert.equal(realm.registrationAllowed, true);
+  assert.equal(realm.registrationEmailAsUsername, true);
   assert.equal(realm.loginTheme, "founder-village");
   assert.equal("users" in realm, false);
 });

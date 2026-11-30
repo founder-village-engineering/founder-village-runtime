@@ -19,7 +19,7 @@ PostgreSQL, RabbitMQ, Hasura and workers run on the runtime's private network. H
 
 Run `npm run production:activate` on the enrolled release workstation. It builds and signs the clean checkout, stages changed archive ranges over pinned SSH when a verified prior release is available, and prepares Keycloak on the VM. It verifies the identity Tunnel at `auth.foundervillage.org`, enrolls the workforce registration in Vaultwarden, then promotes the runtime and publishes Pages. Each registered frontend receives its exact Keycloak callback. The provider's management console is available through the private operator route.
 
-Opening `https://auth.foundervillage.org/` starts member sign-in through the app. The app creates the OAuth state and S256 PKCE challenge in the browser before returning to the branded Keycloak form. The issuer is `https://auth.foundervillage.org/realms/founder-village`. [Identity ingress](../../infra/keycloak/INGRESS.md)
+Opening `https://auth.foundervillage.org/` brings visitors to the shared member sign-in and sign-up interface. The app creates the OAuth state and S256 PKCE challenge in the browser before returning to the branded Keycloak form. The issuer is `https://auth.foundervillage.org/realms/founder-village`. [Identity ingress](../../infra/keycloak/INGRESS.md)
 
 For the existing installation, `npm run production:activate -- issuer` moves the issuer and publishes the frontend using the signed runtime revision already serving. The workstation checks for previous-issuer administrator grants and actor references across the control and application databases. Keycloak checks enrollment before the hostname changes. A populated realm or existing actor mappings require an account migration.
 
@@ -27,7 +27,7 @@ The update accepts the previous Founder issuer or the configured issuer in Vault
 
 A first launch preserves any explicitly enrolled administrator email policy. When the organization has enrolled nobody, the runner stores `[]` for `ACCESS_ADMIN_EMAILS` and Cloudflare Access blocks everyone on the runtime admin hostname. Authorizing a person requires an approved named MFA policy, Keycloak enrollment and a separate least-privilege runtime grant. The deployment identity receives no human or application privileges. [Identity enrollment](../../infra/keycloak/README.md)
 
-To publish a sign-in design change independently, run `npm run identity:theme:deploy` from the release workstation. It verifies the signed theme on the host and checks the stylesheet served to both clients. [Theme customization and rollback](../../infra/keycloak/README.md#customize-sign-in)
+To publish a sign-in design change independently, run `npm run identity:theme:deploy` from the release workstation. It verifies the signed theme, the stylesheet served to both clients, the member registration form and administrator registration denial. [Theme customization and rollback](../../infra/keycloak/README.md#customize-sign-in)
 
 ## Unattended production bootstrap
 

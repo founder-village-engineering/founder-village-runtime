@@ -2,12 +2,14 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 import {
+  BootstrapError,
   privateText,
   workstationDirectory,
 } from "../production/workstation.ts";
 import { identityHost, identitySsh } from "./ssh.ts";
 import { realm } from "./realm.ts";
 import { identityOrigin } from "./public-request.ts";
+import { configureMemberRegistration } from "./registration.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const base = "http://127.0.0.1:18080";
@@ -20,7 +22,7 @@ const operator = z.object({
 export async function verifyOperator(
   home: string,
   host: Awaited<ReturnType<typeof identityHost>>,
-  applyTheme = false,
+  apply = false,
 ) {
   const keys = operator.parse(
     JSON.parse(await privateText(join(home, "keycloak", "operator.json"))),
@@ -31,54 +33,74 @@ export async function verifyOperator(
     username: keys.adminUsername,
     password: keys.adminPassword,
   });
-  const session = z
-    .object({ access_token: z.string().regex(/^[A-Za-z0-9._-]+$/) })
-    .parse(
-      JSON.parse(
-        await identitySsh(
-          host,
-          curl +
-            " --data-binary @- " +
-            base +
-            "/realms/master/protocol/openid-connect/token",
-          form.toString(),
+  const authenticate = async () => {
+    const started = Date.now();
+    const login = z
+      .object({
+        access_token: z.string().regex(/^[A-Za-z0-9._-]+$/),
+        expires_in: z.number().int().positive(),
+      })
+      .parse(
+        JSON.parse(
+          await identitySsh(
+            host,
+            curl +
+              " --data-binary @- " +
+              base +
+              "/realms/master/protocol/openid-connect/token",
+            form.toString(),
+          ),
         ),
-      ),
+      );
+    return {
+      token: login.access_token,
+      expiresAt: started + login.expires_in * 1000,
+    };
+  };
+  let session = await authenticate();
+  const request = async (path: string, method = "GET", body?: object) => {
+    if (session.expiresAt - Date.now() < 15_000) session = await authenticate();
+    const config = [
+      "url = " + JSON.stringify(base + "/admin/realms/" + realm.realm + path),
+      "request = " + method,
+      'header = "Authorization: Bearer ' + session.token + '"',
+    ];
+    if (body)
+      config.push(
+        'header = "Content-Type: application/json"',
+        "data-binary = " + JSON.stringify(JSON.stringify(body)),
+      );
+    const output = await identitySsh(
+      host,
+      curl + " --no-fail --write-out '\\n%{http_code}' --config -",
+      config.join("\n") + "\n",
     );
-  const get = async (path: string) =>
-    JSON.parse(
-      await identitySsh(
-        host,
-        curl + " -H @- '" + base + "/admin/realms/" + realm.realm + path + "'",
-        "Authorization: Bearer " + session.access_token + "\n",
-      ),
-    ) as unknown;
+    const status = /(?:^|\n)(\d{3})$/.exec(output);
+    if (!status || !status[1]?.startsWith("2"))
+      throw new BootstrapError(
+        "Private Keycloak management " +
+          method +
+          " failed (HTTP " +
+          (status?.[1] ?? "unknown") +
+          ").",
+      );
+    const json = output.slice(0, status.index);
+    return json ? (JSON.parse(json) as unknown) : undefined;
+  };
   const realmSettings = z.object({
     realm: z.literal(realm.realm),
     enabled: z.literal(true),
-    registrationAllowed: z.literal(false),
     bruteForceProtected: z.literal(true),
+    loginWithEmailAllowed: z.literal(true),
+    duplicateEmailsAllowed: z.literal(false),
     webAuthnPolicyUserVerificationRequirement: z.literal("required"),
     browserFlow: z.literal(realm.browserFlow),
     loginTheme: z.string().nullish(),
   });
-  let settings = realmSettings.parse(await get(""));
-  if (applyTheme && settings.loginTheme !== realm.loginTheme) {
-    // The Admin REST realm update accepts individual fields. Send only this
-    // public setting and pass the management credential exclusively on stdin.
-    await identitySsh(
-      host,
-      curl +
-        " -H @- -H 'Content-Type: application/json' -X PUT --data '" +
-        JSON.stringify({ loginTheme: realm.loginTheme }) +
-        "' '" +
-        base +
-        "/admin/realms/" +
-        realm.realm +
-        "'",
-      "Authorization: Bearer " + session.access_token + "\n",
-    );
-    settings = realmSettings.parse(await get(""));
+  let settings = realmSettings.parse(await request(""));
+  if (apply && settings.loginTheme !== realm.loginTheme) {
+    await request("", "PUT", { loginTheme: realm.loginTheme });
+    settings = realmSettings.parse(await request(""));
   }
   if (settings.loginTheme !== realm.loginTheme)
     throw new Error("Login theme selection differs from the configured realm.");
@@ -86,7 +108,9 @@ export async function verifyOperator(
     const [match] = z
       .tuple([z.object({ id: z.uuid() })])
       .parse(
-        await get("/clients?clientId=" + encodeURIComponent(client.clientId)),
+        await request(
+          "/clients?clientId=" + encodeURIComponent(client.clientId),
+        ),
       );
     const record = z
       .object({
@@ -111,7 +135,7 @@ export async function verifyOperator(
           }),
         ),
       })
-      .parse(await get("/clients/" + match.id));
+      .parse(await request("/clients/" + match.id));
     if (
       JSON.stringify([...client.redirectUris].sort()) !==
         JSON.stringify(record.redirectUris.sort()) ||
@@ -138,6 +162,7 @@ export async function verifyOperator(
         throw new Error("Client token mapper drift.");
     }
   }
+  await configureMemberRegistration(request, apply);
 }
 
 if (
@@ -154,7 +179,7 @@ if (
     })().then(
       () =>
         console.log(
-          "Verified private Keycloak management access, login theme, realm and client registrations over pinned SSH.",
+          "Verified private Keycloak management access, login theme, member registration and client settings over pinned SSH.",
         ),
       () => {
         console.error(
