@@ -57,12 +57,18 @@ export const runtimePolicy = [
   "ACCESS_SSH_EMAILS",
 ] as const;
 
+export const identityProviderBindings = [
+  "FV_GOOGLE_CLIENT_ID",
+  "FV_GOOGLE_CLIENT_SECRET",
+] as const;
+
 export const distributedBindings = [
   ...operatorRequired,
   ...hostRequired,
   ...s3StorageBindings,
   ...hostOptional,
   ...runtimePolicy,
+  ...identityProviderBindings,
   "FV_CF_TOKEN_ISSUER",
   "FV_CLOUDFLARE_ACCOUNT_ID",
   "FV_HETZNER_CANDIDATE",

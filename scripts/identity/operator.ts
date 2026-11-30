@@ -3,13 +3,29 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 import {
   BootstrapError,
+  credential,
   privateText,
+  useVaultwardenBindings,
   workstationDirectory,
 } from "../production/workstation.ts";
 import { identityHost, identitySsh } from "./ssh.ts";
 import { realm } from "./realm.ts";
 import { identityOrigin } from "./public-request.ts";
 import { configureMemberRegistration } from "./registration.ts";
+import { openProductionVault } from "../production/vaultwarden.ts";
+import {
+  configureAccountScopes,
+  configureFirstBrokerFlow,
+  configureMemberProviders,
+  configureMemberSessions,
+  type RealmRequest,
+} from "./member-identity.ts";
+import {
+  adminSessionLimits,
+  KEYCLOAK_MEMBER_CLIENT,
+  memberSessionLimits,
+} from "../../packages/keycloak/realm.ts";
+import { walletCredentials } from "./wallet-credentials.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const base = "http://127.0.0.1:18080";
@@ -58,7 +74,7 @@ export async function verifyOperator(
     };
   };
   let session = await authenticate();
-  const request = async (path: string, method = "GET", body?: object) => {
+  const request: RealmRequest = async (path, method = "GET", body) => {
     if (session.expiresAt - Date.now() < 15_000) session = await authenticate();
     const config = [
       "url = " + JSON.stringify(base + "/admin/realms/" + realm.realm + path),
@@ -104,6 +120,7 @@ export async function verifyOperator(
   }
   if (settings.loginTheme !== realm.loginTheme)
     throw new Error("Login theme selection differs from the configured realm.");
+  await configureMemberSessions(request, apply);
   for (const client of realm.clients) {
     const [match] = z
       .tuple([z.object({ id: z.uuid() })])
@@ -112,30 +129,46 @@ export async function verifyOperator(
           "/clients?clientId=" + encodeURIComponent(client.clientId),
         ),
       );
-    const record = z
-      .object({
-        clientId: z.literal(client.clientId),
-        enabled: z.literal(true),
-        publicClient: z.literal(true),
-        standardFlowEnabled: z.literal(true),
-        implicitFlowEnabled: z.literal(false),
-        directAccessGrantsEnabled: z.literal(false),
-        serviceAccountsEnabled: z.literal(false),
-        attributes: z.record(z.string(), z.string()),
-        redirectUris: z.array(z.string()),
-        webOrigins: z.array(z.string()),
-        authenticationFlowBindingOverrides: z
-          .record(z.string(), z.string())
-          .optional(),
-        protocolMappers: z.array(
-          z.object({
-            name: z.string(),
-            protocolMapper: z.string(),
-            config: z.record(z.string(), z.string()),
-          }),
-        ),
-      })
-      .parse(await request("/clients/" + match.id));
+    const clientRecord = z.object({
+      clientId: z.literal(client.clientId),
+      enabled: z.literal(true),
+      publicClient: z.literal(true),
+      standardFlowEnabled: z.literal(true),
+      implicitFlowEnabled: z.literal(false),
+      directAccessGrantsEnabled: z.literal(false),
+      serviceAccountsEnabled: z.literal(false),
+      attributes: z.record(z.string(), z.string()),
+      redirectUris: z.array(z.string()),
+      webOrigins: z.array(z.string()),
+      authenticationFlowBindingOverrides: z
+        .record(z.string(), z.string())
+        .optional(),
+      protocolMappers: z.array(
+        z.object({
+          name: z.string(),
+          protocolMapper: z.string(),
+          config: z.record(z.string(), z.string()),
+        }),
+      ),
+    });
+    const path = "/clients/" + match.id;
+    let record = clientRecord.parse(await request(path));
+    if (apply) {
+      const limits =
+        client.clientId === KEYCLOAK_MEMBER_CLIENT
+          ? memberSessionLimits
+          : adminSessionLimits;
+      if (
+        Object.entries(limits).some(
+          ([name, value]) => record.attributes[name] !== value,
+        )
+      ) {
+        await request(path, "PUT", {
+          attributes: { ...record.attributes, ...limits },
+        });
+        record = clientRecord.parse(await request(path));
+      }
+    }
     if (
       JSON.stringify([...client.redirectUris].sort()) !==
         JSON.stringify(record.redirectUris.sort()) ||
@@ -150,9 +183,19 @@ export async function verifyOperator(
     )
       throw new Error("Client registration drift.");
     for (const mapper of client.protocolMappers) {
-      const saved = record.protocolMappers.find(
-        (entry) => entry.name === mapper.name,
-      );
+      const find = () =>
+        record.protocolMappers.find((entry) => entry.name === mapper.name);
+      let saved = find();
+      if (
+        !saved &&
+        apply &&
+        "included.client.audience" in mapper.config &&
+        mapper.config["included.client.audience"] === "account"
+      ) {
+        await request(path + "/protocol-mappers/models", "POST", mapper);
+        record = clientRecord.parse(await request(path));
+        saved = find();
+      }
       if (
         saved?.protocolMapper !== mapper.protocolMapper ||
         Object.entries(mapper.config).some(
@@ -161,8 +204,40 @@ export async function verifyOperator(
       )
         throw new Error("Client token mapper drift.");
     }
+    if (client.clientId === KEYCLOAK_MEMBER_CLIENT)
+      await configureAccountScopes(request, match.id, apply);
   }
   await configureMemberRegistration(request, apply);
+  await configureFirstBrokerFlow(request, apply);
+  const wallet = await walletCredentials(home, false);
+  if (apply) {
+    const vault = await openProductionVault();
+    if (vault) useVaultwardenBindings((await vault.read()).values);
+  }
+  const [clientId, clientSecret] = await Promise.all([
+    credential("FV_GOOGLE_CLIENT_ID"),
+    credential("FV_GOOGLE_CLIENT_SECRET"),
+  ]);
+  if (
+    Boolean(clientId) !== Boolean(clientSecret) ||
+    (clientId &&
+      !/^[a-zA-Z0-9-]+\.apps\.googleusercontent\.com$/.test(clientId)) ||
+    (clientSecret && !/^[a-zA-Z0-9_-]{16,256}$/.test(clientSecret))
+  )
+    throw new Error("Google Web client credentials are incomplete or invalid.");
+  const status = await configureMemberProviders(
+    request,
+    identityOrigin,
+    wallet.clientSecret,
+    clientId && clientSecret ? { clientId, clientSecret } : undefined,
+    apply,
+  );
+  if (apply)
+    console.log(
+      status.google
+        ? "Verified Google and Solana identity provider configuration."
+        : "Verified Solana identity provider configuration. Google awaits its Web client credentials.",
+    );
 }
 
 if (

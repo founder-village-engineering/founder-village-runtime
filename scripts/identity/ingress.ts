@@ -10,6 +10,10 @@ import {
   runCloudflareCli,
 } from "../../packages/operations/cloudflare.ts";
 import { KEYCLOAK_REALM } from "../../packages/keycloak/realm.ts";
+import {
+  MEMBER_PROVIDER_ALIASES,
+  WALLET_PATH,
+} from "../../packages/keycloak/providers.ts";
 import { accountPin, cloudApi, launcherHash } from "../production/discovery.ts";
 import { openProductionVault } from "../production/vaultwarden.ts";
 import {
@@ -50,6 +54,11 @@ export const identityPaths = [
     segment +
     ")*$",
 ];
+export const memberIdentityPaths = [
+  `^${issuerPath}/broker/(${MEMBER_PROVIDER_ALIASES.join("|")})/(login|endpoint)$`,
+  "^" + issuerPath + "/account/linked-accounts$",
+];
+const walletPath = `^${WALLET_PATH}/(auth(/[A-Za-z0-9_-]{16,128})?|interaction/[A-Za-z0-9_-]{16,128}|token|jwks|[.]well-known/openid-configuration|wallet[.](css|js))$`;
 export function identityRoutes(
   includeLegacy: boolean,
   keepLegacyProtocol: boolean,
@@ -65,6 +74,8 @@ export function identityRoutes(
   return [
     ...(includeEntry ? [entry(hostname)] : []),
     ...protocol(hostname),
+    ...memberIdentityPaths.map((path) => ({ hostname, path, service: origin })),
+    { hostname, path: walletPath, service: "http://127.0.0.1:18082" },
     ...(includeEntry && includeLegacy ? [entry(legacyHostname)] : []),
     ...(includeLegacy && keepLegacyProtocol ? protocol(legacyHostname) : []),
     { service: "http_status:404" },
@@ -106,6 +117,8 @@ async function checkPublic(verifyIssuer: boolean, legacy: boolean) {
       "/admin/",
       "/realms/master/.well-known/openid-configuration",
       "/metrics",
+      issuerPath + "/account/credentials",
+      issuerPath + "/account/linked-accounts/google",
     ].map(async (path) => {
       const res = await probe(path);
       await res.body?.cancel();
@@ -114,6 +127,13 @@ async function checkPublic(verifyIssuer: boolean, legacy: boolean) {
     }),
   );
   if (!verifyIssuer) return;
+  const wallet = await probe("/wallet/.well-known/openid-configuration");
+  if (!wallet.ok) throw new Error("The wallet issuer is unavailable.");
+  z.object({
+    issuer: z.literal(base + "/wallet"),
+    jwks_uri: z.literal(base + "/wallet/jwks"),
+    token_endpoint: z.literal(base + "/wallet/token"),
+  }).parse(await boundedJson(wallet));
   const root = await probe("/?from=ingress-check");
   await root.body?.cancel();
   if (root.status !== 302 || root.headers.get("location") !== signIn)

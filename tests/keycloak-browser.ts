@@ -2,8 +2,14 @@
 // disposable, loopback-only Keycloak server. Its embedded test DB is container-local.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createServer } from "node:http";
+import {
+  createHash,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  sign,
+} from "node:crypto";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,9 +18,19 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import bs58 from "bs58";
 import { adminAssurance } from "../packages/auth/index.ts";
 import { buildLoginTheme } from "../scripts/identity/host-theme.ts";
 import { configureMemberRegistration } from "../scripts/identity/registration.ts";
+import {
+  configureAccountScopes,
+  configureFirstBrokerFlow,
+  configureMemberProviders,
+  configureMemberSessions,
+  type RealmRequest,
+} from "../scripts/identity/member-identity.ts";
+import { solanaProvider } from "../packages/keycloak/providers.ts";
+import { createWalletServer } from "../services/wallet-identity/server.ts";
 import {
   KEYCLOAK_REALM,
   KEYCLOAK_ADMIN_CLIENT,
@@ -23,6 +39,8 @@ import {
   KEYCLOAK_MFA_ACR,
   keycloakRealm,
   memberRegistration,
+  memberFirstBrokerFlow,
+  MEMBER_BROKER_PROFILE,
 } from "../packages/keycloak/realm.ts";
 
 const token = () => randomBytes(32).toString("base64url");
@@ -31,6 +49,7 @@ const password = token();
 const username = "key-proof";
 const container = "fv-keycloak-browser-" + randomUUID();
 const existingRealm = process.argv.includes("--existing-realm");
+const memberProviders = process.argv.includes("--member-providers");
 let stage = "provider startup";
 
 function docker(...args: string[]) {
@@ -93,7 +112,11 @@ async function exchange(
     }),
   });
   assert.ok(response.ok);
-  return (await response.json()) as { id_token: string; access_token: string };
+  return (await response.json()) as {
+    id_token: string;
+    access_token: string;
+    refresh_token: string;
+  };
 }
 
 async function verifyBrowser(browser: Browser, issuer: string) {
@@ -149,6 +172,7 @@ async function verifyBrowser(browser: Browser, issuer: string) {
   const weak = transaction(issuer, true);
   await page.goto(weak.url.href);
   assert.equal(await page.locator(".fv-auth-mode").count(), 0);
+  assert.equal(await page.locator("#kc-social-providers").count(), 0);
   await enterPassword(page, "password-only");
   // Existing credentials are required. Never treat a timeout or new-key enrollment as denial.
   await page.waitForFunction(
@@ -299,7 +323,7 @@ async function verifyRegistration(browser: Browser, issuer: string) {
   await page.context().close();
 }
 
-async function migrateExistingRealm(issuer: string) {
+async function realmOperator(issuer: string): Promise<RealmRequest> {
   const base = new URL(issuer).origin;
   const response = await fetch(
     base + "/realms/master/protocol/openid-connect/token",
@@ -315,7 +339,7 @@ async function migrateExistingRealm(issuer: string) {
   );
   assert.ok(response.ok);
   const { access_token } = (await response.json()) as { access_token: string };
-  await configureMemberRegistration(async (path, method, body) => {
+  return async (path, method, body) => {
     const result = await fetch(
       base + "/admin/realms/" + KEYCLOAK_REALM + path,
       {
@@ -332,7 +356,247 @@ async function migrateExistingRealm(issuer: string) {
       `Realm update rejected ${method ?? "GET"} ${path.split("/").length} (${result.status})`,
     );
     if (result.status === 200) return result.json() as Promise<unknown>;
-  }, true);
+  };
+}
+
+function port(server: Server) {
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return address.port;
+}
+
+async function verifyMemberProviders(browser: Browser, issuer: string) {
+  const keys = createRemoteJWKSet(
+    new URL(issuer + "/protocol/openid-connect/certs"),
+  );
+  const subject = async (access: string) =>
+    (
+      await jwtVerify(access, keys, {
+        issuer,
+        audience: KEYCLOAK_API_AUDIENCE,
+        algorithms: ["RS256"],
+      })
+    ).payload.sub;
+  let wallet = generateKeyPairSync("ed25519");
+  const page = await browser.newPage({ locale: "en" });
+  page.setDefaultTimeout(12_000);
+  const stageAt = (name: string) => {
+    const url = new URL(page.url());
+    const path = url.pathname.replace(
+      /(\/wallet\/(?:interaction|auth)\/).+/,
+      "$1[request]",
+    );
+    stage = `${name} at ${path}`;
+  };
+  let previousProof: number[] | undefined;
+  let replayProof = false;
+  await page.exposeFunction("syntheticWalletAddress", () =>
+    bs58.encode(
+      Buffer.from(wallet.publicKey.export({ format: "jwk" }).x!, "base64url"),
+    ),
+  );
+  await page.exposeFunction("syntheticSignature", (message: number[]) => {
+    if (replayProof && previousProof) return previousProof;
+    previousProof = Array.from(
+      sign(null, Buffer.from(message), wallet.privateKey),
+    );
+    return previousProof;
+  });
+  await page.addInitScript({
+    content: `
+    if (location.origin === ${JSON.stringify(new URL(issuer).origin)} && location.pathname.startsWith("/wallet/")) {
+      window.addEventListener("wallet-standard:app-ready", async (event) => {
+        const account = { address: await window.syntheticWalletAddress(), chains: ["solana:mainnet"] };
+        event.detail.register({
+          name: "Synthetic Test Wallet",
+          chains: account.chains,
+          accounts: [account],
+          features: {
+            "standard:connect": {
+              async connect() { return { accounts: [account] }; },
+            },
+            "solana:signMessage": {
+              async signMessage({ message }) {
+                return [{ signature: Uint8Array.from(await window.syntheticSignature(Array.from(message))) }];
+              },
+            },
+          },
+        });
+      });
+    }
+  `,
+  });
+
+  stage = "Google broker authorization redirect";
+  const google = transaction(issuer, false);
+  await page.goto(google.url.href);
+  const providerLink = await page
+    .locator("#social-google")
+    .getAttribute("href");
+  assert.ok(providerLink, "The Google sign-in link is missing.");
+  const handoff = await page.request.get(
+    new URL(providerLink, page.url()).href,
+    { maxRedirects: 0 },
+  );
+  assert.ok(
+    [302, 303].includes(handoff.status()),
+    "The Google broker did not redirect.",
+  );
+  const destination = new URL(handoff.headers().location ?? "about:blank");
+  assert.equal(destination.origin, "https://accounts.google.com");
+  assert.ok(
+    destination.searchParams.get("client_id") ===
+      "synthetic-fv.apps.googleusercontent.com",
+    "Google handoff omitted the configured client.",
+  );
+  const googleCallback = new URL(
+    destination.searchParams.get("redirect_uri") ?? "about:blank",
+  );
+  assert.equal(
+    googleCallback?.origin,
+    new URL(issuer).origin,
+    "Google handoff used another issuer origin.",
+  );
+  assert.equal(
+    googleCallback?.pathname,
+    new URL(issuer).pathname + "/broker/google/endpoint",
+    "Google handoff used another broker path.",
+  );
+
+  stage = "initial password sign-in with the providers enabled";
+  const original = transaction(issuer, false);
+  await page.goto(original.url.href);
+  await enterPassword(page, "password-only");
+  const tokens = await exchange(page, issuer, original);
+  const owner = await subject(tokens.access_token);
+  assert.ok(owner);
+  stage = "refresh grant exchanges the member credential";
+  const refresh = await fetch(issuer + "/protocol/openid-connect/token", {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: original.client,
+      refresh_token: tokens.refresh_token,
+    }),
+  });
+  stage += ` (HTTP ${refresh.status})`;
+  assert.ok(refresh.ok);
+  const renewed = (await refresh.json()) as typeof tokens;
+  stage = "refresh grant rotates the credential for the original subject";
+  assert.ok(
+    renewed.refresh_token && renewed.refresh_token !== tokens.refresh_token,
+  );
+  assert.equal(await subject(renewed.access_token), owner);
+  let accountReads = 0;
+  const methods = async (access: string) => {
+    accountReads++;
+    stage = `read member sign-in methods ${accountReads} from the app origin`;
+    const result = await page.evaluate(
+      async ({ endpoint, access }) => {
+        const response = await fetch(endpoint, {
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${access}`,
+          },
+          credentials: "omit",
+          cache: "no-store",
+          redirect: "error",
+        });
+        return {
+          status: response.status,
+          methods: response.ok
+            ? ((await response.json()) as {
+                providerAlias: string;
+                connected: boolean;
+                linkedUsername?: string;
+              }[])
+            : [],
+        };
+      },
+      { endpoint: issuer + "/account/linked-accounts", access },
+    );
+    stage += ` (HTTP ${result.status})`;
+    assert.equal(result.status, 200);
+    return result.methods;
+  };
+  const unlinked = await methods(renewed.access_token);
+  stage = "list available unlinked Solana method";
+  assert.equal(
+    unlinked.find(({ providerAlias }) => providerAlias === "solana")?.connected,
+    false,
+  );
+
+  const signWallet = async () => {
+    await page.waitForLoadState("load");
+    const ready = await page.evaluate(() => ({
+      form: Boolean(document.querySelector("#wallet-form")),
+      asset: performance
+        .getEntriesByType("resource")
+        .some((entry) => entry.name.endsWith("/wallet.js")),
+      wallets:
+        document.querySelector<HTMLSelectElement>("#wallets")?.options.length ??
+        0,
+      english: document.documentElement.lang === "en",
+    }));
+    stageAt(`wallet proof form ${JSON.stringify(ready)}`);
+    await page.locator("#sign").click();
+    stageAt("wallet proof callback");
+  };
+  stage = "Solana wallet linking from the existing account";
+  const linking = transaction(issuer, false);
+  linking.url.searchParams.set("kc_action", "idp_link:solana");
+  await page.goto(linking.url.href);
+  stageAt("confirm Solana account linking");
+  await page.locator("#kc-continue").click();
+  await signWallet();
+  const linked = await exchange(page, issuer, linking);
+  stage = "linked Solana response preserves the original Keycloak subject";
+  assert.equal(
+    new URL(page.url()).searchParams.get("kc_action_status"),
+    "success",
+  );
+  assert.equal(await subject(linked.access_token), owner);
+  const methodsAfter = await methods(linked.access_token);
+  stage = "the linked account lists the wallet as connected";
+  assert.equal(
+    methodsAfter.find(({ providerAlias }) => providerAlias === "solana")
+      ?.connected,
+    true,
+  );
+
+  stage = "returning Solana sign-in resolves the original member ID";
+  await page.context().clearCookies();
+  const returning = transaction(issuer, false);
+  await page.goto(returning.url.href);
+  await page.locator("#social-solana").click();
+  replayProof = true;
+  await signWallet();
+  stage = "Solana rejects a proof from a previous authorization";
+  await page
+    .getByText("We could not verify your wallet.", { exact: false })
+    .waitFor();
+  replayProof = false;
+  await signWallet();
+  const signedIn = await exchange(page, issuer, returning);
+  stage = "returning wallet sign-in resolves the original member ID";
+  assert.equal(await subject(signedIn.access_token), owner);
+
+  stage = "first-time wallet sign-in creates its own member account";
+  await page.context().clearCookies();
+  wallet = generateKeyPairSync("ed25519");
+  const firstTime = transaction(issuer, false);
+  await page.goto(firstTime.url.href);
+  await page.locator("#social-solana").click();
+  await signWallet();
+  const form = page.locator("#kc-idp-review-profile-form");
+  await form.locator("#email").fill("wallet-first@example.test");
+  await form.locator("#firstName").fill("Synthetic");
+  await form.locator("#lastName").fill("Wallet Member");
+  await form.locator('[type="submit"]').click();
+  const created = await exchange(page, issuer, firstTime);
+  assert.ok(await subject(created.access_token));
+  assert.notEqual(await subject(created.access_token), owner);
+  await page.close();
 }
 
 async function main() {
@@ -345,14 +609,64 @@ async function main() {
     res.end("Callback");
   });
   let browser: Browser | undefined,
+    walletServer: Server | undefined,
+    proxy: Server | undefined,
     started = false;
   try {
     callback.listen(0, "127.0.0.1");
     await once(callback, "listening");
-    const address = callback.address();
-    assert.ok(address && typeof address === "object");
-    memberOrigin = "http://127.0.0.1:" + address.port;
-    adminOrigin = "http://localhost:" + address.port;
+    memberOrigin = "http://127.0.0.1:" + port(callback);
+    adminOrigin = "http://localhost:" + port(callback);
+    let keycloakPort: number | undefined;
+    let brokerOrigin: string | undefined;
+    let walletCredential: string | undefined;
+    if (memberProviders) {
+      proxy = createServer((req, res) => {
+        const target = req.url?.startsWith("/wallet/")
+          ? walletServer && port(walletServer)
+          : keycloakPort;
+        if (!target) return void res.writeHead(503).end();
+        const upstream = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: target,
+            method: req.method,
+            path: req.url,
+            headers: { ...req.headers, host: new URL(brokerOrigin!).host },
+          },
+          (response) => {
+            res.writeHead(response.statusCode ?? 502, response.headers);
+            response.pipe(res);
+          },
+        );
+        upstream.on("error", () => {
+          if (!res.headersSent) res.writeHead(502);
+          res.end();
+        });
+        req.pipe(upstream);
+      });
+      proxy.listen(0, "127.0.0.1");
+      await once(proxy, "listening");
+      brokerOrigin = "http://localhost:" + port(proxy);
+      walletCredential = token();
+      walletServer = createWalletServer({
+        origin: brokerOrigin,
+        clientSecret: walletCredential,
+        cookieKey: token(),
+        signingKey: {
+          ...generateKeyPairSync("rsa", {
+            modulusLength: 2048,
+          }).privateKey.export({ format: "jwk" }),
+          alg: "RS256",
+          kid: token(),
+        },
+        browser: await readFile(
+          new URL("../dist/wallet-identity/wallet.js", import.meta.url),
+        ),
+      });
+      walletServer.listen(0, "127.0.0.1");
+      await once(walletServer, "listening");
+    }
     const user = (name: string, enroll: boolean) => ({
       username: name,
       enabled: true,
@@ -360,6 +674,7 @@ async function main() {
       lastName: "Test",
       email: name + "@example.test",
       emailVerified: true,
+      realmRoles: ["default-roles-" + KEYCLOAK_REALM],
       requiredActions: enroll ? ["webauthn-register"] : [],
       credentials: [{ type: "password", value: password, temporary: false }],
     });
@@ -375,10 +690,14 @@ async function main() {
       realm.registrationFlow = "registration";
       realm.passwordPolicy = "";
       realm.authenticationFlows = realm.authenticationFlows.filter(
-        ({ alias }) => !registration.flows.some((flow) => flow.alias === alias),
+        ({ alias }) =>
+          alias !== memberFirstBrokerFlow.alias &&
+          !registration.flows.some((flow) => flow.alias === alias),
       );
       realm.authenticatorConfig = realm.authenticatorConfig.filter(
-        ({ alias }) => alias !== registration.clientCondition.alias,
+        ({ alias }) =>
+          alias !== registration.clientCondition.alias &&
+          alias !== MEMBER_BROKER_PROFILE.alias,
       );
     }
     const realmFile = join(dir, KEYCLOAK_REALM + "-realm.json");
@@ -408,7 +727,8 @@ async function main() {
             network_mode: "bridge",
             environment: {
               KC_HOSTNAME_STRICT: "false",
-              ...(existingRealm
+              ...(brokerOrigin ? { KC_HOSTNAME: brokerOrigin } : {}),
+              ...(existingRealm || memberProviders
                 ? {
                     KC_BOOTSTRAP_ADMIN_USERNAME: "synthetic-operator",
                     KC_BOOTSTRAP_ADMIN_PASSWORD: password,
@@ -453,9 +773,12 @@ async function main() {
     started = true;
     const addr = docker("port", container, "8080/tcp");
     assert.match(addr, /^127\.0\.0\.1:\d+$/);
+    keycloakPort = Number(addr.split(":")[1]);
     // localhost is a secure WebAuthn relying party in Chromium.
     const issuer =
-      "http://localhost:" + addr.split(":")[1] + "/realms/" + KEYCLOAK_REALM;
+      (brokerOrigin ?? "http://localhost:" + keycloakPort) +
+      "/realms/" +
+      KEYCLOAK_REALM;
     const deadline = Date.now() + 120_000;
     while (true) {
       const ready = await fetch(issuer + "/.well-known/openid-configuration", {
@@ -472,19 +795,82 @@ async function main() {
     }
     if (existingRealm) {
       stage = "apply the member signup flow to an existing realm";
-      await migrateExistingRealm(issuer);
+      await configureMemberRegistration(await realmOperator(issuer), true);
       stage = "verify a repeated configuration run";
-      await migrateExistingRealm(issuer);
+      await configureMemberRegistration(await realmOperator(issuer), true);
+    }
+    if (memberProviders && brokerOrigin && walletCredential) {
+      stage = "apply member identity configuration";
+      const operator = await realmOperator(issuer);
+      await configureMemberSessions(operator, true);
+      await configureFirstBrokerFlow(operator, true);
+      const [{ id }] = (await operator(
+        "/clients?clientId=" + KEYCLOAK_MEMBER_CLIENT,
+      )) as [{ id: string }];
+      await configureAccountScopes(operator, id, true);
+      const walletBackchannel =
+        "http://host.docker.internal:" + port(proxy!) + "/wallet";
+      const broker = solanaProvider(brokerOrigin, walletCredential);
+      const request: RealmRequest = (path, method, body) => {
+        if (body && "alias" in body && body.alias === "solana") {
+          const { config } = broker;
+          return operator(path, method, {
+            ...body,
+            config: {
+              ...config,
+              tokenUrl: walletBackchannel + "/token",
+              jwksUrl: walletBackchannel + "/jwks",
+            },
+          });
+        }
+        const response = operator(path, method, body);
+        return path.endsWith("/instances/solana") && !method
+          ? response.then((value) => ({
+              ...(value as object),
+              config: {
+                ...(value as typeof broker).config,
+                tokenUrl: broker.config.tokenUrl,
+                jwksUrl: broker.config.jwksUrl,
+              },
+            }))
+          : response;
+      };
+      const google = {
+        clientId: "synthetic-fv.apps.googleusercontent.com",
+        clientSecret: token(),
+      };
+      await configureMemberProviders(
+        request,
+        brokerOrigin,
+        walletCredential,
+        google,
+        true,
+      );
+      await configureMemberProviders(
+        request,
+        brokerOrigin,
+        walletCredential,
+        google,
+        false,
+      );
     }
     browser = await chromium.launch();
     await verifyBrowser(browser, issuer);
     await verifyRegistration(browser, issuer);
+    if (memberProviders) {
+      await verifyMemberProviders(browser, issuer);
+      console.log(
+        "Verified Google authorization handoff, refresh rotation, and a returning wallet sign-in on the original member user ID.",
+      );
+    }
     console.log(
       "Verified Keycloak registration, returning member sign-in, administrator registration and password-only denial, and two fresh WebAuthn admin sign-ins.",
     );
   } finally {
     callback.close();
     await browser?.close();
+    proxy?.close();
+    walletServer?.close();
     if (started) docker("rm", "--force", container);
     await rm(dir, { recursive: true, force: true });
   }
@@ -498,6 +884,7 @@ main().catch((error: unknown) => {
       " (" +
       (error instanceof Error
         ? stage.includes("configuration") ||
+          stage === "Google broker authorization redirect" ||
           stage.startsWith("apply the member")
           ? error.message
           : error.name

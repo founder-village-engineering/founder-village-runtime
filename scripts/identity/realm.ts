@@ -39,6 +39,11 @@ async function verifyLoginForm(authorization: URL) {
   const member = url.searchParams.get("client_id") === KEYCLOAK_MEMBER_CLIENT;
   if (html.includes('class="fv-auth-mode"') !== member)
     throw new Error("Unexpected sign-up navigation on the sign-in page.");
+  if (
+    html.includes('id="social-solana"') !== member ||
+    (!member && html.includes('id="social-google"'))
+  )
+    throw new Error("Unexpected provider options on the sign-in page.");
   const stylesheet = "css/founder-village.css";
   const links = Array.from(
     html.matchAll(/<link\b[^>]*\bhref="([^"]+)"/gi),

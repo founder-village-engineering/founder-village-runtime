@@ -34,7 +34,7 @@ services:
     pull_policy: never
     restart: unless-stopped
     command: [start, --optimized, --import-realm]
-    depends_on: {postgres: {condition: service_healthy}}
+    depends_on: { postgres: { condition: service_healthy } }
     env_file: [keycloak.env]
     environment:
       KC_HOSTNAME: ${IDENTITY_ORIGIN:?}
@@ -52,5 +52,18 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     networks: [identity]
-networks: {identity: {}, handoff: {}}
-volumes: {database: {}}
+  wallet:
+    image: ${IDENTITY_WALLET_IMAGE:?}
+    pull_policy: never
+    restart: unless-stopped
+    env_file: [wallet.env]
+    environment:
+      IDENTITY_ORIGIN: ${IDENTITY_ORIGIN:?}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports: ["127.0.0.1:18082:8080"]
+    mem_limit: 128m
+    networks: [wallet]
+networks: { identity: {}, handoff: {}, wallet: {} }
+volumes: { database: {} }

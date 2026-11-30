@@ -26,6 +26,7 @@ import { verifyOperator } from "./operator.ts";
 import { hashFile } from "../local-release.ts";
 import { realm } from "./realm.ts";
 import { identityOrigin } from "./public-request.ts";
+import { walletCredentials } from "./wallet-credentials.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 type Host = Awaited<ReturnType<typeof identityHost>>;
@@ -119,6 +120,7 @@ async function apply(dir: string, home: string, host: Host) {
       dbPassword: hex,
     })
     .parse(JSON.parse(await privateText(keyFile)));
+  const wallet = await walletCredentials(home, true);
   const inputs: Record<string, string> = {
     "handoff.Caddyfile": await readFile(
       join(root, "infra/keycloak/handoff.Caddyfile"),
@@ -138,6 +140,8 @@ async function apply(dir: string, home: string, host: Host) {
       images.kc +
       "\nIDENTITY_POSTGRES_IMAGE=" +
       images.pg +
+      "\nIDENTITY_WALLET_IMAGE=" +
+      images.wallet +
       "\nIDENTITY_ORIGIN=" +
       identityOrigin +
       "\n",
@@ -153,6 +157,12 @@ async function apply(dir: string, home: string, host: Host) {
       "\nKC_BOOTSTRAP_ADMIN_PASSWORD=" +
       secret.adminPassword +
       "\n",
+    "wallet.env":
+      [
+        "FV_WALLET_CLIENT_SECRET=" + wallet.clientSecret,
+        "FV_WALLET_COOKIE_KEY=" + wallet.cookieKey,
+        "FV_WALLET_SIGNING_JWK=" + JSON.stringify(wallet.signingKey),
+      ].join("\n") + "\n",
   };
   const tmp = await mkdtemp(join(dir, ".install-"));
   const stageDir = await identitySsh(
@@ -243,12 +253,13 @@ async function apply(dir: string, home: string, host: Host) {
       '  test -z "$(docker ps -aq --filter label=com.docker.compose.project=fv-identity)"',
       '  test -z "$(docker volume ls -q --filter name=^fv-identity_)"',
       '  test -z "$(docker network ls -q --filter name=^fv-identity_)"',
-      '  for port in 18080 18081 19000; do test -z "$(ss -ltnH sport = :$port)"; done',
+      '  for port in 18080 18081 18082 19000; do test -z "$(ss -ltnH sport = :$port)"; done',
       '  install -d -m 0700 "$root"; echo ' +
         host.project +
         ' > "$root/owner"; fi',
-      'for secret in postgres.env keycloak.env; do if test -e "$root/$secret"; then cmp -s "$secret" "$root/$secret"; fi; done',
+      'for secret in postgres.env keycloak.env wallet.env; do if test -e "$root/$secret"; then cmp -s "$secret" "$root/$secret"; fi; done',
       'if test -z "$(docker ps -q --filter label=com.docker.compose.project=fv-identity --filter label=com.docker.compose.service=handoff)"; then test -z "$(ss -ltnH sport = :18081)"; fi',
+      'if test -z "$(docker ps -q --filter label=com.docker.compose.project=fv-identity --filter label=com.docker.compose.service=wallet)"; then test -z "$(ss -ltnH sport = :18082)"; fi',
       handoff.install,
       "mkdir theme; tar --extract --file theme.tar --directory theme --no-same-owner --no-same-permissions",
       "(cd theme && sha256sum --check --status ../theme.sha256)",
@@ -256,12 +267,13 @@ async function apply(dir: string, home: string, host: Host) {
       'test ! -L "$root/themes"; install -d -m 0700 "$root/themes"',
       'release="$root/themes/' + theme.version + '"',
       'test ! -L "$release"; if test -d "$release"; then diff -qr theme "$release" >/dev/null; else mv -T theme "$release"; fi',
-      'for name in .env postgres.env keycloak.env compose.yml realm.json handoff.Caddyfile; do install -m 0600 "$name" "$root/$name.next"; case "$name" in realm.json|handoff.Caddyfile) chmod 0644 "$root/$name.next";; esac; mv -Tf "$root/$name.next" "$root/$name"; done',
+      'for name in .env postgres.env keycloak.env wallet.env compose.yml realm.json handoff.Caddyfile; do install -m 0600 "$name" "$root/$name.next"; case "$name" in realm.json|handoff.Caddyfile) chmod 0644 "$root/$name.next";; esac; mv -Tf "$root/$name.next" "$root/$name"; done',
       "install -m 0644 fv-identity.service /etc/systemd/system/fv-identity.service",
       'systemctl daemon-reload; systemctl enable --now fv-identity.service; cd "$root"; docker compose up --detach --no-build --pull never >/dev/null',
       "curl --retry 60 --retry-all-errors --retry-delay 2 --max-time 5 -fsS -o /dev/null http://127.0.0.1:19000/health/ready",
       `test "$(curl -fsS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:18081/)" = "302 https://foundervillage.org/auth/sign-in"`,
       `curl -fsS http://127.0.0.1:18080/realms/${realm.realm}/.well-known/openid-configuration | python3 -I -c 'import json,sys; assert json.load(sys.stdin)["issuer"] == "${identityOrigin}/realms/${realm.realm}"'`,
+      `curl --retry 15 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:18082/wallet/.well-known/openid-configuration | python3 -I -c 'import json,sys; assert json.load(sys.stdin)["issuer"] == "${identityOrigin}/wallet"'`,
     ].join("\n");
     await stage(
       "Identity service installation or private readiness failed.",

@@ -4,6 +4,18 @@ The Founder Village realm issues identities for the member app and the runtime a
 
 The member client uses S256 PKCE, exact registered web callbacks and the app's native callback. Its access token carries the configured API audience. The runtime admin client requires a password and an enrolled WebAuthn credential with user verification. The provider attaches the MFA method to the completed WebAuthn execution and uses the resulting authentication level in the signed ID token. Fresh admin authentication runs for each new authorization request. [Realm configuration](../../packages/keycloak/realm.ts) · [Keycloak authentication flows](https://www.keycloak.org/docs/latest/server_admin/index.html)
 
+## Member sign-in methods
+
+Members can open **Settings → Sign-in methods** to connect Google or a Solana wallet to their current account. Keycloak confirms the link and verifies the new provider. Sign-in with any connected method returns the same Keycloak subject, member profile and workspace memberships. If a new Google sign-in shares an email with an existing account, sign in with the existing method and connect Google in Settings. A first-time wallet sign-in prompts for the realm's required profile fields. Solana sign-in uses a short-lived, single-use message signed by a compatible Wallet Standard wallet. [Keycloak account linking](https://www.keycloak.org/docs/latest/server_development/#client-initiated-account-linking) · [Sign In With Solana](https://github.com/phantom/sign-in-with-solana)
+
+The app renews its five-minute access token when needed. The member session can be idle for up to seven days and lasts up to 30 days. Refresh tokens rotate and stay in the browser tab's session storage or the native app's SecureStore. The administrator client retains its shorter session limits and fresh authentication requirement.
+
+Register the Google Web application with exactly `https://auth.foundervillage.org/realms/founder-village/broker/google/endpoint` for the production callback. Put the client ID and secret in the approved Founder Village Vaultwarden binding using the fields `FV_GOOGLE_CLIENT_ID` and `FV_GOOGLE_CLIENT_SECRET`. The frontend OIDC client continues to use its own `/auth/callback`. [Google Web OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
+
+On an authorized release workstation, `npm run identity:theme:deploy` installs the signed wallet issuer alongside Keycloak, applies the member configuration to the existing realm, and verifies the updated public ingress. The workflow installs Google when both Vaultwarden bindings are present. It creates the wallet issuer credentials under the workstation's private production directory and reuses them on subsequent releases. Retain that file with the enrolled identity configuration for recovery. Publish the matching app through its existing Pages release workflow.
+
+To exercise the local provider flow with synthetic identities, run `npm run identity:wallet:build` and `node --import tsx tests/keycloak-browser.ts --existing-realm --member-providers`. This checks the Google authorization handoff, member refresh rotation and wallet linking back to an existing Keycloak subject. A production smoke test also needs an approved Google test account and a real compatible Solana wallet.
+
 ## Customize sign-in
 
 The member and admin sign-in pages share the `founder-village` login theme. The member page shows **Sign in** and **Sign up** above the form. Both use Keycloak's native forms within the app's existing S256 authorization request. The theme reuses Keycloak's field, passkey, error and language-selection components. [Theme source](themes/founder-village/login) · [Keycloak theme guide](https://www.keycloak.org/ui-customization/themes)

@@ -22,6 +22,7 @@
     "services/workers/**/*.ts",
     "services/domain-worker/**/*.ts",
     "services/monitor/**/*.ts",
+    "services/wallet-identity/**/*.ts",
     "scripts/**/*.ts",
     "tests/**/*.ts"
   ],

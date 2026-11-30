@@ -43,8 +43,9 @@
         </div>
         <@passkeys.conditionalUIData />
     <#elseif section == "socialProviders">
-        <#if realm.password && social.providers?? && social.providers?has_content>
+        <#if ((client.clientId)!"") == properties.fvMemberClientId && realm.password && social.providers?? && social.providers?has_content>
             <@identityProviders.show social=social />
+            <p class="fv-existing-account">${msg("fvExistingAccount")}</p>
         </#if>
     </#if>
 </@layout.registrationLayout>

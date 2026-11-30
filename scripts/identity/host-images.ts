@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { hashFile } from "../local-release.ts";
@@ -25,21 +25,36 @@ export async function identityImages(
     .string()
     .regex(/^[a-z0-9][A-Za-z0-9.:/_-]+@sha256:[a-f0-9]{64}$/);
   const pins = z
-    .object({ keycloak: pin, postgres: pin })
+    .object({ keycloak: pin, postgres: pin, node: pin })
     .parse(
       JSON.parse(await readFile(join(root, "config/images.lock.json"), "utf8")),
     );
   const dockerfile = join(root, "infra/keycloak/Keycloak.Dockerfile");
+  const walletDockerfile = join(root, "infra/keycloak/Wallet.Dockerfile");
+  const walletInputs = [
+    "package.json",
+    "package-lock.json",
+    "services/admin-web/package.json",
+    "infra/keycloak/Wallet.Dockerfile",
+  ];
+  for (const dir of ["services/wallet-identity", "packages/keycloak"]) {
+    const files = (await readdir(join(root, dir)))
+      .filter((file) => file.endsWith(".ts"))
+      .sort();
+    walletInputs.push(...files.map((file) => join(dir, file)));
+  }
   const version = digest(
     JSON.stringify([
       host.architecture,
       pins,
       await readFile(dockerfile, "utf8"),
+      await Promise.all(walletInputs.map((path) => hashFile(join(root, path)))),
     ]),
   ).slice(0, 24);
   const output = join(dir, version);
   const kc = "fv-identity-keycloak:" + version,
-    pg = "fv-identity-postgres:" + version;
+    pg = "fv-identity-postgres:" + version,
+    wallet = "fv-identity-wallet:" + version;
   if (!(await exists(output))) {
     const temp = await mkdtemp(join(dir, ".build-"));
     try {
@@ -71,6 +86,26 @@ export async function identityImages(
         900000,
       );
       await run("docker", ["tag", pins.postgres, pg]);
+      await runQuiet(
+        "docker",
+        [
+          "buildx",
+          "build",
+          "--platform",
+          platform,
+          "--provenance=false",
+          "--load",
+          "--build-arg",
+          "NODE_IMAGE=" + pins.node,
+          "-t",
+          wallet,
+          "-f",
+          walletDockerfile,
+          root,
+        ],
+        {},
+        1_800_000,
+      );
       const inspect = (tag: string) =>
         run("docker", [
           "image",
@@ -86,7 +121,11 @@ export async function identityImages(
           .string()
           .regex(/^sha256:[0-9a-f]{64}$/)
           .parse((await inspect(tag)).split(" ").at(1));
-      const ids = { keycloak: await imageId(kc), postgres: await imageId(pg) };
+      const ids = {
+        keycloak: await imageId(kc),
+        postgres: await imageId(pg),
+        wallet: await imageId(wallet),
+      };
       await runQuiet(
         "docker",
         [
@@ -97,13 +136,14 @@ export async function identityImages(
           join(temp, "images.tar"),
           kc,
           pg,
+          wallet,
         ],
         {},
         1200000,
       );
       const manifest =
         JSON.stringify({
-          type: "fv-identity-images-v1",
+          type: "fv-identity-images-v2",
           version,
           platform,
           ids,
@@ -145,10 +185,10 @@ export async function identityImages(
   const id = z.string().regex(/^sha256:[a-f0-9]{64}$/);
   const meta = z
     .object({
-      type: z.literal("fv-identity-images-v1"),
+      type: z.literal("fv-identity-images-v2"),
       version: z.literal(version),
       platform: z.literal("linux/" + host.architecture),
-      ids: z.object({ keycloak: id, postgres: id }),
+      ids: z.object({ keycloak: id, postgres: id, wallet: id }),
       sha256: z.string().regex(/^[0-9a-f]{64}$/),
     })
     .parse(JSON.parse(manifest));
@@ -156,22 +196,12 @@ export async function identityImages(
     throw new Error("Identity image archive checksum failed");
   const verifyImages = [
     "set -euo pipefail",
-    "test \"$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' " +
-      kc +
-      ')" = "' +
-      meta.platform +
-      " " +
-      meta.ids.keycloak +
-      '"',
-    "test \"$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' " +
-      pg +
-      ')" = "' +
-      meta.platform +
-      " " +
-      meta.ids.postgres +
-      '"',
+    ...Object.entries({ keycloak: kc, postgres: pg, wallet }).map(
+      ([kind, tag]) =>
+        `test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' ${tag})" = "${meta.platform} ${meta.ids[kind as keyof typeof meta.ids]}"`,
+    ),
   ].join("\n");
-  const result = { kc, pg, version, ids: meta.ids };
+  const result = { kc, pg, wallet, ids: meta.ids };
   try {
     await identitySsh(host, "sudo -n bash -s", verifyImages);
     return result;

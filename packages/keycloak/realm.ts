@@ -5,6 +5,30 @@ export const KEYCLOAK_API_AUDIENCE = "fv-api";
 export const KEYCLOAK_MFA_ACR = "urn:founder-village:acr:webauthn";
 export const KEYCLOAK_NATIVE_CALLBACK =
   "com.foundervillage.app://auth/callback";
+export const MEMBER_ACCOUNT_ROLES = ["view-profile", "manage-account-links"];
+export const MEMBER_FIRST_BROKER_FLOW = "FV new external identity";
+export const MEMBER_BROKER_PROFILE = {
+  alias: "FV complete missing external profile fields",
+  config: { "update.profile.on.first.login": "missing" },
+};
+export const memberSessionSettings = {
+  ssoSessionIdleTimeout: 7 * 24 * 60 * 60,
+  ssoSessionMaxLifespan: 30 * 24 * 60 * 60,
+  revokeRefreshToken: true,
+  refreshTokenMaxReuse: 0,
+};
+export const adminSessionLimits = {
+  "client.session.idle.timeout": "1800",
+  "client.session.max.lifespan": "36000",
+};
+export const memberSessionLimits = {
+  "client.session.idle.timeout": String(
+    memberSessionSettings.ssoSessionIdleTimeout,
+  ),
+  "client.session.max.lifespan": String(
+    memberSessionSettings.ssoSessionMaxLifespan,
+  ),
+};
 
 export interface KeycloakRealmOptions {
   adminOrigin: string;
@@ -94,6 +118,22 @@ function flow(
     authenticationExecutions,
   };
 }
+
+export const memberFirstBrokerFlow = flow(
+  MEMBER_FIRST_BROKER_FLOW,
+  [
+    execution(
+      "idp-review-profile",
+      10,
+      "REQUIRED",
+      MEMBER_BROKER_PROFILE.alias,
+    ),
+    // An existing email or username is a collision. Only linking from an
+    // authenticated account may add a provider to that user.
+    execution("idp-create-user-if-unique", 20),
+  ],
+  true,
+);
 
 export function memberRegistration(memberClientId: string) {
   const registrationFlow = "FV member registration";
@@ -196,12 +236,14 @@ export function keycloakRealm({
     supportedLocales: ["pt-BR", "en"],
     defaultLocale: "pt-BR",
     accessTokenLifespan: 300,
+    ...memberSessionSettings,
     defaultSignatureAlgorithm: "RS256",
     webAuthnPolicyRpEntityName: "Founder Village",
     webAuthnPolicyUserVerificationRequirement: "required",
     browserFlow: "FV member browser",
     authenticationFlows: [
       ...registration.flows,
+      memberFirstBrokerFlow,
       flow(
         "FV member browser",
         [
@@ -249,6 +291,7 @@ export function keycloakRealm({
     ],
     authenticatorConfig: [
       registration.clientCondition,
+      MEMBER_BROKER_PROFILE,
       {
         alias: "FV fresh WebAuthn",
         config: { "loa-condition-level": "2", "loa-max-age": "0" },
@@ -261,9 +304,13 @@ export function keycloakRealm({
         },
       },
     ],
+    clientScopeMappings: {
+      account: [{ client: memberClientId, roles: MEMBER_ACCOUNT_ROLES }],
+    },
     clients: [
       {
         ...member,
+        attributes: { ...member.attributes, ...memberSessionLimits },
         redirectUris: [...member.redirectUris, KEYCLOAK_NATIVE_CALLBACK],
         protocolMappers: [
           {
@@ -276,6 +323,16 @@ export function keycloakRealm({
               "access.token.claim": "true",
             },
           },
+          {
+            name: "Founder Village linked accounts audience",
+            protocol: "openid-connect",
+            protocolMapper: "oidc-audience-mapper",
+            config: {
+              "included.client.audience": "account",
+              "id.token.claim": "false",
+              "access.token.claim": "true",
+            },
+          },
         ],
       },
       {
@@ -283,6 +340,7 @@ export function keycloakRealm({
         authenticationFlowBindingOverrides: { browser: adminFlowId },
         attributes: {
           ...admin.attributes,
+          ...adminSessionLimits,
           "minimum.acr.value": mfaAcr,
           "acr.loa.map": JSON.stringify({ [mfaAcr]: 2 }),
         },
