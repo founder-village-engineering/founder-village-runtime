@@ -195,9 +195,7 @@ impl Hetzner {
             "owned": server["labels"]["fv-owner"] == c.project,
             "firewall_applied": firewall_applied(&server, &firewall["id"]),
             "firewall_rules_match": firewall_rules_match(c, &firewall),
-            "public_inbound_closed": firewall_applied(&server, &firewall["id"])
-                && server["public_net"]["firewalls"].as_array().is_some_and(|rules| rules.len() == 1)
-                && firewall["rules"].as_array().is_some_and(Vec::is_empty),
+            "public_inbound_closed": public_inbound_closed(&server, &firewall),
             "network_attached": network_attached(&server, &network["id"]),
             "delete_protected": server["protection"]["delete"] == true,
             "rebuild_protected": server["protection"]["rebuild"] == true
@@ -594,6 +592,14 @@ fn firewall_applied(server: &Value, firewall: &Value) -> bool {
             })
 }
 
+fn public_inbound_closed(server: &Value, firewall: &Value) -> bool {
+    firewall_applied(server, &firewall["id"])
+        && server["public_net"]["firewalls"]
+            .as_array()
+            .is_some_and(|attachments| attachments.len() == 1)
+        && firewall["rules"].as_array().is_some_and(Vec::is_empty)
+}
+
 fn network_attached(server: &Value, network: &Value) -> bool {
     !network.is_null()
         && server["private_net"]
@@ -604,6 +610,27 @@ fn network_attached(server: &Value, network: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_ingress_requires_one_applied_firewall_with_empty_rules() {
+        let firewall = json!({"id": 9, "rules": []});
+        let attachment = json!({"id": 9, "status": "applied"});
+        let server = |attachments: Value| json!({"public_net": {"firewalls": attachments}});
+        let sealed = server(json!([attachment]));
+        assert!(public_inbound_closed(&sealed, &firewall));
+        assert!(!public_inbound_closed(
+            &sealed,
+            &json!({"id": 9, "rules": [{"direction": "in"}]})
+        ));
+        for attachments in [
+            json!([]),
+            json!([{"id": 9, "status": "pending"}]),
+            json!([{"id": 3, "status": "applied"}]),
+            json!([attachment, {"id": 3, "status": "applied"}]),
+        ] {
+            assert!(!public_inbound_closed(&server(attachments), &firewall));
+        }
+    }
 
     #[test]
     fn adoption_rejects_target_drift_and_unmanaged_ingress() {

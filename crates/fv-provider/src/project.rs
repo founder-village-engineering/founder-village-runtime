@@ -1,4 +1,6 @@
-use super::{Hetzner, Target, check_attachments, check_server, list, resource_id};
+use super::{
+    Hetzner, Target, check_attachments, check_server, list, public_inbound_closed, resource_id,
+};
 use anyhow::{Context, Result, bail, ensure};
 use fv_config::{Config, ProviderCandidate};
 use reqwest::Method;
@@ -125,6 +127,7 @@ impl Hetzner {
             "root_disk_gb": server["primary_disk_size"].as_u64(),
             "platform": format!("linux/{}", candidate.provider.architecture.oci()),
             "running": server["status"] == "running",
+            "public_inbound_closed": public_inbound_closed(&server, project.firewall.as_ref().unwrap_or(&Value::Null)),
             "resources": project.counts
         }))
     }
@@ -653,6 +656,7 @@ mod tests {
         assert_eq!(x86["image"], "ubuntu-24.04");
         assert_eq!(x86["root_disk_gb"], 40);
         assert_eq!(x86["running"], true);
+        assert_eq!(x86["public_inbound_closed"], false);
         assert!(!x86.to_string().contains("203.0.113."));
         assert!(!x86.to_string().contains(&c.project));
         assert!(candidate_failures.iter().all(Result::is_err));

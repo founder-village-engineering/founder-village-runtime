@@ -2,24 +2,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { bootstrapAction, bootstrapUsage } from "./production/actions.ts";
+
 const root = fileURLToPath(new URL("../", import.meta.url));
-const [action = "prepare", ...extra] = process.argv.slice(2);
-if (
-  extra.length ||
-  ![
-    "preflight",
-    "init",
-    "ssh-pin",
-    "bundle-runtime",
-    "stage-runtime",
-    "prepare",
-    "apply",
-    "apply-runtime",
-  ].includes(action)
-) {
-  console.error(
-    "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|bundle-runtime|stage-runtime|prepare|apply|apply-runtime",
-  );
+const action = bootstrapAction(process.argv.slice(2));
+if (!action) {
+  console.error(bootstrapUsage);
   process.exit(2);
 }
 const tools = {

@@ -14,9 +14,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { S3Client } from "@aws-sdk/client-s3";
+import { stagingTunnel } from "../scripts/identity/ssh.ts";
 import { prepare } from "../scripts/production-bootstrap.ts";
 import { accessPolicies, machineAccess } from "../scripts/production/access.ts";
 import { deploy } from "../scripts/production/deploy.ts";
@@ -117,6 +118,34 @@ test("preflight accepts Vaultwarden bindings and rejects conflicting file projec
     process.env = previous;
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("the documented npm parallel staging command reaches the provider audit", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "fv-npm-stage-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const bin = join(home, "bin");
+  const credentials = join(home, "credentials");
+  await mkdir(bin, { mode: 0o700 });
+  await mkdir(credentials, { mode: 0o700 });
+  await writeFile(join(bin, "cargo"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const result = spawnSync(
+    join(dirname(process.execPath), "npm"),
+    ["run", "--silent", "production:bootstrap", "--", "stage-runtime-parallel"],
+    {
+      encoding: "utf8",
+      env: {
+        HOME: home,
+        PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
+        CREDENTIALS_DIRECTORY: credentials,
+        FV_PRODUCTION_HOME: join(home, "production"),
+        npm_config_offline: "true",
+        AGE_RECIPIENT: "age1" + "q".repeat(58),
+      },
+    },
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /Production workstation identities ready/);
+  assert.match(result.stderr, /no Founder Village Hetzner project grant/);
 });
 
 test("prepare and apply stop at the shared preflight before building or enrolling identities", async (t) => {
@@ -246,7 +275,7 @@ async function deploymentFixture(
     join(scripts, "cloudflare-bootstrap.ts"),
     trace +
       [
-        'import { mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { join } from "node:path";',
+        'import { mkdirSync, readFileSync, writeFileSync } from "node:fs"; import { dirname, join } from "node:path";',
         'const [file, action] = process.argv.slice(2); record("cf " + action);',
         "if (!process.env.FV_SSH_ACCESS_TOKEN_ID || process.env.FV_HCLOUD_TOKEN) throw new Error();",
         'if (action === "apply") { const m = JSON.parse(readFileSync(file, "utf8"));',
@@ -293,6 +322,7 @@ async function deploymentFixture(
       "*install-catalog) cat >/dev/null ;;",
       '*seal-ssh) test -n "${TUNNEL_SERVICE_TOKEN_SECRET:-}"; echo "host close" >> ../trace ;;',
       '*"backup export-info") echo \'{"backup":"' + "b".repeat(64) + "\"}' ;;",
+      '*hostname*-s*dpkg*sudo*) test -n "${TUNNEL_SERVICE_TOKEN_SECRET:-}" ;;',
       '"sudo -n true") test -n "${TUNNEL_SERVICE_TOKEN_SECRET:-}"; echo "tunnel ssh" >> ../trace ;;',
       "esac",
     ].join("\n"),
@@ -424,7 +454,7 @@ test("A machine generates a complete private production profile and reuses trust
       "#!/bin/sh",
       "set -eu",
       'case "$3" in',
-      'candidate-audit) echo \'{"project_isolated":true,"running":true,"image":"ubuntu-26.04"}\' ;;',
+      `candidate-audit) sealed=false; test ! -e ../provider-sealed || sealed=true; printf '{"project_isolated":true,"running":true,"image":"ubuntu-26.04","public_inbound_closed":%s}\\n' "$sealed" ;;`,
       "validate) exit 0 ;;",
       'provision) test -n "$FV_HCLOUD_TOKEN"; case "$4" in',
       'status) sealed=false; test ! -e ../provider-sealed || sealed=true; echo "{\\"project_isolated\\":true,\\"public_inbound_closed\\":$sealed,\\"owned\\":true,\\"firewall_rules_match\\":$sealed}" ;;',
@@ -702,6 +732,47 @@ test("A machine generates a complete private production profile and reuses trust
     "cf verify\ntunnel ssh\npublic api\nworkstation restore\nbackup schedule\n",
   );
   assert.equal(await privateText(join(home, "deployment.json")), pagesReceipt);
+  // A restored workstation may have live firewall evidence without its
+  // intent file. Exercise the same transport selection used by parallel stage.
+  await rm(first.sealedFile);
+  const audited = {
+    project: first.manifest.project,
+    provider: first.manifest.provider,
+    publicInboundClosed: true,
+  };
+  const routed = await stagingTunnel(checkout, home, audited);
+  assert.equal(routed?.host, first.manifest.cloudflare.ssh_domain);
+  assert.equal(routed?.knownHosts, join(home, "current", "known_hosts"));
+  assert(
+    routed?.args.includes("ProxyCommand=cloudflared access ssh --hostname %h"),
+  );
+  assert.equal(routed?.args.at(-1), "ssh.foundervillage.org");
+  assert(
+    routed?.env.TUNNEL_SERVICE_TOKEN_ID &&
+      routed.env.TUNNEL_SERVICE_TOKEN_SECRET,
+  );
+  assert(!routed.env.FV_HCLOUD_TOKEN);
+  assert.equal(await privateText(first.sealedFile), first.sealIntent);
+  await rm(first.sealedFile);
+  assert.equal(
+    await stagingTunnel(checkout, home, {
+      ...audited,
+      publicInboundClosed: false,
+    }),
+    undefined,
+  );
+  const intent = JSON.parse(first.sealIntent);
+  for (const drift of [
+    { server: -1 },
+    { ssh: "other.example.test" },
+    { account: "c".repeat(32) },
+  ]) {
+    await writeFile(first.sealedFile, JSON.stringify({ ...intent, ...drift }), {
+      mode: 0o600,
+    });
+    await assert.rejects(stagingTunnel(checkout, home, audited));
+  }
+  await writeFile(first.sealedFile, first.sealIntent);
   await publish(join(creds, "FV_SSH_HOST_PUBLIC_KEY"), keys.operatorPublic);
   await assert.rejects(prepareOnce, /host key/);
   assert.equal(await privateText(bootstrapPin), `192.0.2.5 ${hostPublic}\n`);

@@ -12,11 +12,36 @@ import {
   BootstrapError,
   ed25519,
   exists,
+  json,
   privateText,
+  publish,
 } from "../production/workstation.ts";
 
-export async function identityHost(root: string, home: string) {
-  const candidate = await enrolledCandidate(root);
+type AuditedVm = {
+  project: string;
+  provider: {
+    architecture: "amd64" | "arm64";
+    existing_server: { id: number; ipv4: string };
+  };
+  publicInboundClosed: boolean;
+};
+export async function stagingTunnel(
+  root: string,
+  home: string,
+  audited: AuditedVm,
+) {
+  if (
+    audited.publicInboundClosed ||
+    (await exists(join(home, "seal-intent.json")))
+  )
+    return identityHost(root, home, audited);
+}
+export async function identityHost(
+  root: string,
+  home: string,
+  audited?: AuditedVm,
+) {
+  const candidate = audited ?? (await enrolledCandidate(root));
   if (!candidate)
     throw new BootstrapError(
       "Enroll the production VM before provisioning identity.",
@@ -30,8 +55,22 @@ export async function identityHost(root: string, home: string) {
       key: z.string(),
     })
     .parse(JSON.parse(await privateText(join(home, "server-binding.json"))));
-  const sealed = await exists(join(home, "seal-intent.json"));
-  const domain = "ssh.foundervillage.org";
+  const intentFile = join(home, "seal-intent.json");
+  const hasIntent = await exists(intentFile);
+  const sealed = hasIntent || audited?.publicInboundClosed;
+  const configuration = z
+    .object({
+      cloudflare: z.object({
+        ssh_domain: z.hostname(),
+        zone_name: z.hostname(),
+      }),
+    })
+    .parse(
+      JSON.parse(
+        await readFile(join(root, "config/production.example.json"), "utf8"),
+      ),
+    ).cloudflare;
+  const domain = configuration.ssh_domain;
   const host = sealed ? domain : server.ipv4;
   const knownHosts = sealed
     ? join(home, "current", "known_hosts")
@@ -48,12 +87,37 @@ export async function identityHost(root: string, home: string) {
     domain,
   );
   let env: NodeJS.ProcessEnv = baseEnv();
+  let recoveredIntent: string | undefined;
   if (sealed) {
-    const account = await accountPin(root);
+    const pinned = await accountPin(root);
+    const bindingFile = join(home, "cloudflare-binding.json");
+    const boundAccount = (await exists(bindingFile))
+      ? z
+          .object({
+            account_id: z.string().regex(/^[a-f0-9]{32}$/),
+            zone_name: z.literal(configuration.zone_name),
+          })
+          .parse(JSON.parse(await privateText(bindingFile))).account_id
+      : undefined;
+    if (pinned && boundAccount && pinned !== boundAccount)
+      throw new BootstrapError(
+        "The stored Cloudflare account differs from the workspace pin.",
+      );
+    const account = pinned ?? boundAccount;
     if (!account)
       throw new BootstrapError(
         "The Founder Cloudflare account pin is missing.",
       );
+    if (hasIntent)
+      z.object({
+        account: z.literal(account),
+        server: z.literal(server.id),
+        ssh: z.literal(domain),
+      })
+        .strict()
+        .parse(JSON.parse(await privateText(intentFile)));
+    if (!hasIntent && audited?.publicInboundClosed)
+      recoveredIntent = json({ account, server: server.id, ssh: domain });
     const saved = await savedMachineAccess(
       home,
       account,
@@ -63,6 +127,8 @@ export async function identityHost(root: string, home: string) {
     env = { ...env, ...saved.env };
   }
   const target = {
+    host,
+    knownHosts,
     architecture: candidate.provider.architecture,
     ipv4: server.ipv4,
     project: candidate.project,
@@ -73,6 +139,9 @@ export async function identityHost(root: string, home: string) {
     target,
     `test "$(hostname -s)" = ${target.project} && test "$(dpkg --print-architecture)" = ${target.architecture} && sudo -n true`,
   );
+  // The live firewall audit and this fresh pinned Access login establish the
+  // same binding activation records when it closes public ingress.
+  if (recoveredIntent) await publish(intentFile, recoveredIntent);
   return target;
 }
 

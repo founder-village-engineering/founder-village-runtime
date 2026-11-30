@@ -40,6 +40,8 @@ import {
   useVaultwardenBindings,
   workstationDirectory,
 } from "./production/workstation.ts";
+import { bootstrapAction, bootstrapUsage } from "./production/actions.ts";
+import { stagingTunnel } from "./identity/ssh.ts";
 import { buildRuntimeBundle, deploy } from "./production/deploy.ts";
 import { issueGrants } from "./production/authority.ts";
 import { openProductionVault } from "./production/vaultwarden.ts";
@@ -276,23 +278,8 @@ export async function prepare(
 }
 
 async function main() {
-  const action = process.argv[2] ?? "prepare";
-  if (
-    process.argv.length > 3 ||
-    ![
-      "preflight",
-      "init",
-      "ssh-pin",
-      "bundle-runtime",
-      "stage-runtime",
-      "prepare",
-      "apply",
-      "apply-runtime",
-    ].includes(action)
-  )
-    throw new BootstrapError(
-      "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|bundle-runtime|stage-runtime|prepare|apply|apply-runtime",
-    );
+  const action = bootstrapAction(process.argv.slice(2));
+  if (!action) throw new BootstrapError(bootstrapUsage);
   const vault = await openProductionVault();
   const stored = vault && (await vault.read()).values;
   useVaultwardenBindings(stored ?? new Map());
@@ -345,10 +332,11 @@ async function main() {
     console.log("Production workstation identities ready.");
     if (action === "init") return;
     await privateDirectory(join(home, "releases"));
-    if (action === "bundle-runtime" || action === "stage-runtime") {
+    const parallel = action === "stage-runtime-parallel";
+    if (action === "bundle-runtime" || action === "stage-runtime" || parallel) {
       await withWork(async (work) => {
         const server =
-          action === "stage-runtime"
+          action === "stage-runtime" || parallel
             ? await bindVm(root, home, work)
             : undefined;
         const candidate = server ?? (await enrolledCandidate(root));
@@ -377,7 +365,22 @@ async function main() {
             ".",
         );
         if (!server) return;
-        const initialIdentity = await credential("FV_INITIAL_ROOT_SSH_KEY");
+        const sealed = await stagingTunnel(root, home, server);
+        const previousReceipt = join(home, "runtime-staging.json");
+        const basis =
+          parallel && (await exists(previousReceipt))
+            ? z
+                .object({
+                  revision: z.string().regex(/^[a-f0-9]{40}$/),
+                  manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+                  architecture: z.literal(target.architecture),
+                  serverId: z.literal(server.provider.existing_server.id),
+                })
+                .parse(JSON.parse(await privateText(previousReceipt)))
+            : undefined;
+        const initialIdentity = sealed
+          ? undefined
+          : await credential("FV_INITIAL_ROOT_SSH_KEY");
         const initialKey = join(work, "enroll-key");
         if (initialIdentity) await publish(initialKey, initialIdentity + "\n");
         const settings = join(work, "stage-bootstrap.json");
@@ -388,13 +391,25 @@ async function main() {
             project: server.project,
             environment: "production",
             provider: server.provider,
+            ...(sealed ? { cloudflare: { ssh_domain: sealed.host } } : {}),
           }),
         );
         await publish(
           settings,
           json({
-            host: server.provider.existing_server.ipv4,
-            knownHosts: join(home, "bootstrap-known_hosts"),
+            host: sealed?.host ?? server.provider.existing_server.ipv4,
+            knownHosts:
+              sealed?.knownHosts ?? join(home, "bootstrap-known_hosts"),
+            ...(parallel
+              ? {
+                  parallelStage: {
+                    basis: basis && {
+                      revision: basis.revision,
+                      manifestSha256: basis.manifestSha256,
+                    },
+                  },
+                }
+              : {}),
             identityFile: keys.operator,
             allowedSigners: keys.signers,
             releaseDirectory: target.releaseDir,
@@ -414,7 +429,7 @@ async function main() {
             const output = await run(
               process.execPath,
               ["--import", "tsx", "scripts/remote-bootstrap.ts", settings],
-              {},
+              sealed?.env ?? {},
               undefined,
               7200_000,
             );

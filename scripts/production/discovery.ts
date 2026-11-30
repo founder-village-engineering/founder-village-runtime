@@ -277,6 +277,7 @@ export async function providerBinding(
     .object({
       project_isolated: z.literal(true),
       running: z.literal(true),
+      public_inbound_closed: z.boolean(),
       image: z.literal(server.image.name),
     })
     .parse(
@@ -318,6 +319,7 @@ export async function providerBinding(
   return {
     project: name,
     provider: { ...candidate.provider, image: audit.image },
+    publicInboundClosed: audit.public_inbound_closed,
     key: keys[0],
   };
 }

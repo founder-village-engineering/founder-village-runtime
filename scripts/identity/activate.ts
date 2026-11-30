@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { keycloakBindings } from "../../packages/keycloak/realm.ts";
 import { enrollWorkforce } from "../production/enroll-workforce.ts";
@@ -7,9 +6,7 @@ import { openProductionVault } from "../production/vaultwarden.ts";
 import {
   BootstrapError,
   credential,
-  exists,
   useVaultwardenBindings,
-  workstationDirectory,
 } from "../production/workstation.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -38,10 +35,7 @@ async function main() {
   if (process.argv.length !== 2)
     throw new BootstrapError("Usage: npm run production:activate");
   process.chdir(root);
-  const home = await workstationDirectory(root);
-  if (!(await exists(join(home, "seal-intent.json")))) {
-    await execute("production-entry", "stage-runtime");
-  }
+  await execute("production-entry", "stage-runtime-parallel");
   await execute("identity/host", "apply");
   await execute("identity/operator", "verify");
   await execute("identity/ingress", "apply");

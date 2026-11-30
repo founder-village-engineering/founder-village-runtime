@@ -151,7 +151,10 @@ test("bootstrap authenticates independent signer and console pins before sending
   };
   const config = join(root, "bootstrap.json");
   async function invoke(
-    overrides: Partial<typeof options> & { stageRevision?: string } = {},
+    overrides: Partial<typeof options> & {
+      stageRevision?: string;
+      parallelStage?: { basis?: { revision: string; manifestSha256: string } };
+    } = {},
   ) {
     await writeFile(config, JSON.stringify({ ...options, ...overrides }), {
       mode: 0o600,
@@ -238,6 +241,28 @@ test("bootstrap authenticates independent signer and console pins before sending
       !repeated.includes("cat > /opt/"),
   );
   await writeFile(
+    kh,
+    host + " " + publicKey + "\nssh.example.test " + publicKey + "\n",
+  );
+  for (const mode of [{}, { parallelStage: {} }]) {
+    await writeFile(join(root, "calls"), "");
+    const routed = await invoke({
+      ...staged,
+      ...mode,
+      host: "ssh.example.test",
+    });
+    assert.equal(JSON.parse(routed.stdout).revision, release.revision);
+    const captured = await readFile(join(root, "calls"), "utf8");
+    assert(
+      captured.includes("ProxyCommand=cloudflared access ssh --hostname %h"),
+    );
+    assert(captured.includes("-l fv ssh.example.test"));
+    await assert.rejects(
+      invoke({ ...staged, ...mode, host: "unbound.example.test" }),
+    );
+    assert.equal(await readFile(join(root, "calls"), "utf8"), captured);
+  }
+  await writeFile(
     join(root, "refuse-cache"),
     "reject fresh guest verification",
   );
@@ -283,6 +308,44 @@ test("bootstrap authenticates independent signer and console pins before sending
       host + ":/opt/.fv-transfer-" + result.manifestSha256 + "/",
     ),
   );
+  // The prior receipt is only a locator. Refuse a different signed manifest
+  // before any basis bytes or upload workers are used.
+  await rm(join(root, "cached"));
+  await writeFile(join(root, "calls"), "");
+  const previousRevision = "b".repeat(40);
+  const previousDir = join(root, previousRevision + "-amd64");
+  await mkdir(previousDir);
+  const previousManifest = join(previousDir, "source-manifest.json");
+  await writeFile(
+    previousManifest,
+    JSON.stringify({
+      ...release,
+      revision: previousRevision,
+      checkoutRevision: previousRevision,
+    }),
+  );
+  await run("ssh-keygen", [
+    "-Y",
+    "sign",
+    "-f",
+    key,
+    "-n",
+    "fv-release-v3",
+    previousManifest,
+  ]);
+  await assert.rejects(
+    invoke({
+      ...staged,
+      parallelStage: {
+        basis: {
+          revision: previousRevision,
+          manifestSha256: result.manifestSha256,
+        },
+      },
+    }),
+    /authenticate the prior signed staging receipt/,
+  );
+  assert(!(await readFile(join(root, "calls"), "utf8")).includes("fv-ranges-"));
 });
 
 test("the physical active wrapper selects the stable host root and a stale wrapper refuses", async (t) => {

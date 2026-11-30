@@ -5,6 +5,8 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { parallelArchiveUpload } from "./production/archive-transfer.ts";
+import { exists } from "./production/workstation.ts";
 import { pinnedSshOptions } from "./production/ssh.ts";
 import {
   readSignedRelease,
@@ -26,6 +28,17 @@ const options = z
     allowedSigners: z.string(),
     releaseDirectory: z.string(),
     config: z.string(),
+    parallelStage: z
+      .object({
+        basis: z
+          .object({
+            revision: z.string().regex(/^[a-f0-9]{40}$/),
+            manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+          })
+          .optional(),
+      })
+      .strict()
+      .optional(),
     stageRevision: z
       .string()
       .regex(/^[a-f0-9]{40}$/)
@@ -77,13 +90,17 @@ async function main() {
   const arch = provider.architecture;
   step = "validate the runtime manifest and SSH target";
   const staging = args.stageRevision !== undefined;
+  if (args.parallelStage && !staging)
+    throw new Error("Parallel transfers require private staging.");
   if (staging) {
+    const tunnel = cloudflare?.ssh_domain === args.host;
     if (
       environment !== "production" ||
-      provider.existing_server?.ipv4 !== args.host
+      !provider.existing_server ||
+      (!tunnel && provider.existing_server.ipv4 !== args.host)
     )
       throw new Error(
-        "Private staging requires the audited direct production target.",
+        "Private staging requires the audited production target.",
       );
   } else {
     await exec("bin/fv", ["--config", configFile, "validate"], {
@@ -225,14 +242,16 @@ async function main() {
   const manifestHash = digest(manifest);
   // All paths and executable hashes come from fixed names and an independently
   // verified signed manifest. Never execute uploaded code before both checks.
-  const verifyUpload = [
-    "set -eu",
-    'test "$(stat -c %u:%a .)" = 0:700',
-    'for name in signers source-manifest.json source-manifest.json.sig fv source.tar runtime.tar image.tar sbom.cdx.json; do test ! -L "$name" && test -f "$name" && test "$(stat -c %u "$name")" = 0 || exit 1; done',
-    `printf '%s\\n' ${sh(digest(signers) + "  signers")} ${sh(manifestHash + "  source-manifest.json")} ${sh(metadata.binarySha256 + "  fv")} | sha256sum --check --status`,
-    "ssh-keygen -Y verify -f signers -I founder-village-release -n fv-release-v3 -s source-manifest.json.sig <source-manifest.json >/dev/null",
-    `./fv bundle-verify-upload . "$PWD/signers" ${arch} ${metadata.revision}`,
-  ].join("\n");
+  const verifySignedUpload = (candidate: typeof metadata, signedHash: string) =>
+    [
+      "set -eu",
+      'test "$(stat -c %u:%a .)" = 0:700',
+      'for name in signers source-manifest.json source-manifest.json.sig fv source.tar runtime.tar image.tar sbom.cdx.json; do test ! -L "$name" && test -f "$name" && test "$(stat -c %u "$name")" = 0 || exit 1; done',
+      `printf '%s\\n' ${sh(digest(signers) + "  signers")} ${sh(signedHash + "  source-manifest.json")} ${sh(candidate.binarySha256 + "  fv")} | sha256sum --check --status`,
+      "ssh-keygen -Y verify -f signers -I founder-village-release -n fv-release-v3 -s source-manifest.json.sig <source-manifest.json >/dev/null",
+      `./fv bundle-verify-upload . "$PWD/signers" ${arch} ${candidate.revision}`,
+    ].join("\n");
+  const verifyUpload = verifySignedUpload(metadata, manifestHash);
   const verifyCache = async () => {
     step = "verify the private cache through a new pinned SSH session";
     const checked = await ssh(
@@ -423,8 +442,79 @@ async function main() {
       );
     });
   }
+  async function parallelUpload() {
+    const basis = args.parallelStage?.basis;
+    if (
+      !basis ||
+      cached ||
+      !largeFiles.length ||
+      basis.revision === metadata.revision
+    )
+      return;
+    const previousDir = path.join(
+      path.dirname(directory),
+      basis.revision + "-" + arch,
+    );
+    if (!(await exists(previousDir))) return;
+    step = "authenticate the prior signed staging receipt";
+    const prior = await readSignedRelease(
+      previousDir,
+      args.allowedSigners,
+      arch,
+    );
+    if (
+      prior.metadata.sourceKind !== "git-commit" ||
+      prior.metadata.revision !== basis.revision ||
+      prior.metadata.checkoutRevision !== basis.revision ||
+      digest(prior.manifest) !== basis.manifestSha256
+    )
+      throw new Error("The retained basis differs from its staging receipt.");
+    const previousCache = "/opt/.fv-staged-" + basis.revision;
+    const remote = (cmd: string, data?: Readable | Buffer) =>
+      ssh("fv", elevated(cmd), uploadTimeout, data, data instanceof Readable);
+    const found = await remote(
+      [
+        preflight,
+        cacheHost,
+        `test ! -L ${previousCache}`,
+        `if test ! -e ${previousCache}; then echo absent; exit 0; fi`,
+        `cd ${previousCache}`,
+        verifySignedUpload(prior.metadata, basis.manifestSha256) +
+          " >/dev/null",
+        "echo verified",
+      ].join("\n"),
+    );
+    if (found === "absent") return;
+    if (found !== "verified")
+      throw new Error("Guest rejected the prior signed basis.");
+    const artifacts = [];
+    for (const name of largeFiles) {
+      const field = runtimeArtifacts[name as keyof typeof runtimeArtifacts];
+      const priorFile = await verifiedArtifact(
+        prior.directory,
+        name,
+        prior.metadata[field],
+        arch,
+      );
+      artifacts.push({
+        name,
+        file: paths.get(name)!,
+        sha256: hashes.get(name)!,
+        previous: priorFile.file,
+      });
+    }
+    step = "transfer signed archive ranges (rerun to resume verified chunks)";
+    return parallelArchiveUpload({
+      remote,
+      artifacts,
+      manifestHash,
+      basisRevision: basis.revision,
+      temporary,
+    });
+  }
   try {
-    const reused = await deltaUpload();
+    const clearRanges = await parallelUpload();
+    const reused = Boolean(clearRanges) || (await deltaUpload());
     for (const name of hashes.keys()) {
       if (reused && largeFiles.includes(name)) continue;
       step = `upload verified ${name}`;
@@ -466,7 +556,11 @@ async function main() {
         1_800_000,
       );
       await verifyCache();
-      if (reused) await clearTransfer();
+      if (clearRanges)
+        await clearRanges().catch(() =>
+          console.error("Verified release retained its private range scratch."),
+        );
+      else if (reused) await clearTransfer();
       receipt();
       return;
     }
