@@ -1,4 +1,5 @@
 {
+  "keycloak": "quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3",
   "postgres": "pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7",
   "hasura": "hasura/graphql-engine:v2.51.6.ubuntu@sha256:70859fd23accfe65969ec3eed432977b26d57502d480ff079077fe4c14777ee5",
   "rabbitmq": "rabbitmq:4.3-management@sha256:8e913a7748f808be4ce117c3df11817935775bcd83934d4de92441a7e93e9899",

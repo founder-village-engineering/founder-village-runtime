@@ -14,6 +14,12 @@
 
 PostgreSQL, RabbitMQ, Hasura and workers run on the runtime's private network. Hasura is available to authorized administrators under `/hasura/`.
 
+## Activate the Founder-operated identity provider and runtime
+
+Run `npm run production:activate` on the enrolled release workstation. It prepares Keycloak on the pinned VM, verifies its independent public Tunnel at `id.foundervillage.org`, enrolls the workforce registration in Vaultwarden, and runs signed runtime promotion and Pages publication. Each registered frontend receives its exact Keycloak callback. The provider's management console is available through the private operator route.
+
+A first launch preserves any explicitly enrolled administrator email policy. When the organization has enrolled nobody, the runner stores `[]` for `ACCESS_ADMIN_EMAILS` and Cloudflare Access blocks everyone on the runtime admin hostname. Authorizing a person requires an approved named MFA policy, Keycloak enrollment and a separate least-privilege runtime grant. The deployment identity receives no human or application privileges. [Identity enrollment](../../infra/keycloak/README.md)
+
 ## Unattended production bootstrap
 
 Run this command on the trusted release workstation or its deployment runner with Node 24, Rust, Git, Docker, OpenSSH, age, cloudflared and Gitleaks. The grant-issuance path also uses Terraform. The entrypoint installs missing checkout dependencies and builds the current native CLI. It accepts closed stdin.

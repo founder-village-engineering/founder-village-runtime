@@ -2,7 +2,8 @@
 # Called over the operator's pinned SSH session after hashing the complete upload.
 set -euo pipefail
 umask 077
-[[ $(id -u) == 0 && $# == 4 ]]
+[[ $(id -u) == 0 ]]
+[[ $# == 4 || ($# == 5 && $5 == enroll-host) ]]
 [[ $1 == staging || $1 == production ]]
 [[ $2 =~ ^[a-z0-9][a-z0-9-]{0,62}$ && ($3 == amd64 || $3 == arm64) && $4 =~ ^[0-9a-f]{40}$ ]]
 env_name=$1 project=$2 arch=$3 revision=$4
@@ -11,10 +12,12 @@ owner=/etc/fv-runtime-owner
 signers=/etc/fv/release.allowed_signers
 generation=$root/.fv-releases/$revision
 [[ ! -L $root && ! -L /etc/fv && ! -L $owner && ! -L $signers ]]
+[[ ! -L /opt/.fv-release.install.lock ]]
 exec 8>/opt/.fv-release.install.lock
 flock -n 8
 if [[ -e $owner ]]; then
-    [[ $(stat -c %u "$owner") == 0 && $(cat "$owner") == "$project" ]]
+    [[ -f $owner && $(stat -c %u "$owner") == 0 && $(cat "$owner") == "$project" ]]
+    [[ -z $(find "$owner" -maxdepth 0 -perm /022 -print) ]]
 else
     [[ ! -e $root ]]
     if command -v docker >/dev/null; then
@@ -60,6 +63,7 @@ if [[ ! -e $owner ]]; then
     ln "$owner.next" "$owner"
     rm "$owner.next"
 fi
+if [[ ${5:-} == enroll-host ]]; then exit 0; fi
 install -d -m 0755 "$root"
 for name in .state .fv-releases secrets .fv-legacy; do [[ ! -L $root/$name ]]; done
 install -d -m 0700 "$root/.state" "$root/secrets" "$root/.fv-legacy" "$root/.state/private-config"

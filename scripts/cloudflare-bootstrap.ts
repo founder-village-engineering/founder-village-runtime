@@ -14,7 +14,7 @@ import path from "node:path";
 import { z } from "zod";
 import { secret } from "../packages/database/index.ts";
 import { cloudApi } from "./production/discovery.ts";
-import { accessPolicies } from "./production/access.ts";
+import { accessEmails, accessPolicies } from "./production/access.ts";
 import {
   Cloudflare,
   fingerprint,
@@ -71,17 +71,6 @@ const tunnelSchema = z.object({
   name: z.string(),
   status: z.string().optional(),
 });
-
-function emailList(value: string) {
-  return [
-    ...new Set(
-      z
-        .array(z.email())
-        .min(1)
-        .parse(value.split(",").map((email) => email.trim().toLowerCase())),
-    ),
-  ];
-}
 
 let step = "validate private runtime configuration";
 try {
@@ -177,7 +166,7 @@ try {
     Boolean(profile) || process.env.FV_CLOUDFLARE_WORKSTATION === "1";
   if (workstation)
     process.env.CF_WORK_DIR ??= path.resolve(".state/operator/cloudflare");
-  const admins = emailList(secret("ACCESS_ADMIN_EMAILS"));
+  const admins = accessEmails(secret("ACCESS_ADMIN_EMAILS"), "admin");
   const machineToken = process.env.FV_SSH_ACCESS_TOKEN_ID
     ? z.uuid().parse(process.env.FV_SSH_ACCESS_TOKEN_ID)
     : undefined;
@@ -190,7 +179,7 @@ try {
     (!machineToken ||
       process.env.ACCESS_SSH_EMAILS ||
       process.env.ACCESS_SSH_EMAILS_FILE)
-      ? emailList(secret("ACCESS_SSH_EMAILS"))
+      ? accessEmails(secret("ACCESS_SSH_EMAILS"), "ssh")
       : [];
   // Bind every invocation to the validated account, zone, and checksum.
   const bound = {

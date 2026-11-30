@@ -34,6 +34,7 @@
     "namespace:add": "node --import tsx scripts/onboard.ts",
     "frontend:add": "node --import tsx scripts/onboard-frontend.ts",
     "frontend:production": "node --import tsx scripts/frontend-production.ts",
+    "production:activate": "node --import tsx scripts/identity/activate.ts",
     "production:bootstrap": "node scripts/production-entry.ts",
     "production:enroll-hetzner": "node --import tsx scripts/production/enroll-hetzner.ts",
     "production:enroll-workforce": "node --import tsx scripts/production/enroll-workforce.ts",

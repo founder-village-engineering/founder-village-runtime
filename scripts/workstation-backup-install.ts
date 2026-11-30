@@ -12,7 +12,6 @@ import {
 } from "./production/workstation.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const label = "org.foundervillage.runtime-backup";
 const xml = (value: string) =>
   value
     .replaceAll("&", "&amp;")
@@ -22,14 +21,18 @@ async function install() {
   const args = process.argv.slice(2);
   if (
     process.platform !== "darwin" ||
-    args.length > 1 ||
-    (args.length && args[0] !== "--plan")
+    new Set(args).size !== args.length ||
+    args.some((arg) => !["--identity", "--plan"].includes(arg))
   )
     throw new BootstrapError(
-      "Use workstation-backup-install.ts [--plan] on the release Mac.",
+      "Use workstation-backup-install.ts [--identity] [--plan] on the release Mac.",
     );
   process.umask(0o077);
-  const plan = args[0] === "--plan";
+  const plan = args.includes("--plan");
+  const identity = args.includes("--identity");
+  const label = identity
+    ? "org.foundervillage.identity-backup"
+    : "org.foundervillage.runtime-backup";
   const productionHome =
     process.env.FV_PRODUCTION_HOME ??
     join(homedir(), ".local/share/founder-village/production");
@@ -56,10 +59,10 @@ async function install() {
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>Label</key><string>${label}</string>
-<key>ProgramArguments</key><array><string>${xml(process.execPath)}</string><string>--import</string><string>tsx</string><string>${xml(join(repo, "scripts/workstation-backup.ts"))}</string><string>pull</string></array>
+<key>ProgramArguments</key><array><string>${xml(process.execPath)}</string><string>--import</string><string>tsx</string><string>${xml(join(repo, identity ? "scripts/identity/host.ts" : "scripts/workstation-backup.ts"))}</string><string>${identity ? "backup" : "pull"}</string></array>
 <key>WorkingDirectory</key><string>${xml(repo)}</string>
 <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(paths)}</string><key>FV_PRODUCTION_HOME</key><string>${xml(productionHome)}</string>${overrides.map(([name, value]) => "<key>" + name + "</key><string>" + xml(value) + "</string>").join("")}</dict>
-<key>StartInterval</key><integer>3600</integer><key>RunAtLoad</key><true/>
+<key>StartInterval</key><integer>3600</integer><key>RunAtLoad</key>${identity ? "<false/>" : "<true/>"}
 <key>ProcessType</key><string>Background</string>
 </dict></plist>
 `;
@@ -74,16 +77,20 @@ async function install() {
     return;
   }
   const home = await workstationDirectory(repo);
-  const config = JSON.parse(
-    await privateText(join(home, "current", "production.private.json")),
-  );
-  if (
-    config?.environment !== "production" ||
-    config?.backup?.mode !== "workstation"
-  )
-    throw new BootstrapError(
-      "The production generation must select workstation backups.",
+  if (identity) {
+    await privateText(join(home, "keycloak/verified-backup.json"));
+  } else {
+    const config = JSON.parse(
+      await privateText(join(home, "current", "production.private.json")),
     );
+    if (
+      config?.environment !== "production" ||
+      config?.backup?.mode !== "workstation"
+    )
+      throw new BootstrapError(
+        "The production generation must select workstation backups.",
+      );
+  }
   const directory = join(homedir(), "Library/LaunchAgents");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const permissions = await lstat(directory);

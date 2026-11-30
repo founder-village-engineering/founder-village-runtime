@@ -1,0 +1,22 @@
+# Founder Village identity realm
+
+The Founder Village realm issues identities for the member app and the runtime admin console. The runtime separately verifies application and tenant membership in PostgreSQL. Keycloak administrative privileges control the identity provider itself. [Runtime membership procedure](../../docs/runbooks/APPLICATIONS.md)
+
+The member client uses S256 PKCE, exact registered web callbacks and the app's native callback. Its access token carries the configured API audience. The runtime admin client requires a password and an enrolled WebAuthn credential with user verification. The provider attaches the MFA method to the completed WebAuthn execution and uses the resulting authentication level in the signed ID token. Fresh admin authentication runs for each new authorization request. [Realm configuration](../../packages/keycloak/realm.ts) · [Keycloak authentication flows](https://www.keycloak.org/docs/latest/server_admin/index.html)
+
+## Enroll a member or administrator
+
+1. Access the private Keycloak management console through the operator route and select the Founder Village realm. Use the temporary bootstrap administrator only to establish the permanent management identity. Confirm that the permanent identity can administer the server, then revoke the bootstrap identity. [Keycloak bootstrap and recovery](https://www.keycloak.org/server/bootstrap-admin-recovery)
+2. Create the approved person's user record through the management console and deliver the initial credential through the organization's private enrollment channel. Set a temporary password so the user chooses their own at first sign-in. Grant runtime membership for the intended application and tenant using the verified issuer and Keycloak user ID.
+3. For an administrator, establish ownership through the approved enrollment process and assign the user action **Webauthn Register**. Have the person sign in through the member client and enroll a security key or passkey capable of user verification. They can also register an additional key during supervised enrollment.
+4. Verify a fresh password and key challenge through the runtime admin client. Configure Cloudflare Access for the approved person and grant the exact issuer and subject the required runtime administration permissions. Privileged operations perform a fresh challenge and check their own operation approval. [Administrator controls](../../docs/runbooks/ADMIN_SECURITY.md)
+
+## Recover an administrator
+
+For a lost credential, use an enrolled backup key or verify the person's identity through the operator recovery process. Suspend their runtime admin grants and sessions before replacing a credential. Remove the lost key, revoke the user's active provider sessions, repeat enrollment, verify the new key, then restore the approved grants. Keep the same Keycloak user ID throughout.
+
+## Preserve accounts and grants
+
+Startup realm import initializes a new realm and skips an existing realm. Existing installations need explicit changes to the affected client, audience mapper or authentication flow when the release changes that configuration. Compare exact callbacks and verify a member and an administrator before promotion. Avoid replacing an occupied realm with an exported userless template. [Keycloak realm import behavior](https://www.keycloak.org/server/importExport)
+
+The actor stored by the runtime combines the exact issuer URL and subject. Back up and restore the provider database with its user IDs, registered credentials, realm signing keys and client configuration. Preserve the public issuer and WebAuthn relying-party domain during recovery. For an issuer migration, privately inventory the existing actor references and verify each old-to-new actor mapping, application grants and owned records before switching traffic. Email address alone is insufficient for linking identities.

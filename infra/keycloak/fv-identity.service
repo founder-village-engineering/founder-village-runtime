@@ -1,0 +1,15 @@
+[Unit]
+Description=Founder Village identity provider
+Requires=docker.service
+After=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/fv-identity
+ExecStart=/usr/bin/docker compose up --detach --no-build --pull never
+ExecStartPost=/usr/bin/curl --retry 60 --retry-all-errors --retry-delay 2 --max-time 5 --fail --silent --output /dev/null http://127.0.0.1:19000/health/ready
+ExecStop=/usr/bin/docker compose stop
+TimeoutStartSec=240
+TimeoutStopSec=120
+[Install]
+WantedBy=multi-user.target

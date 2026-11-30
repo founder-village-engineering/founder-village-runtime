@@ -17,6 +17,18 @@ const issued = service.extend({
   client_secret: z.string().regex(/^[!-~]{32,512}$/),
 });
 
+export function accessEmails(value: string, role: "admin" | "ssh") {
+  if (role === "admin" && value === "[]") return [];
+  return [
+    ...new Set(
+      z
+        .array(z.email())
+        .min(1)
+        .parse(value.split(",").map((email) => email.trim().toLowerCase())),
+    ),
+  ];
+}
+
 export function accessPolicies(
   role: "admin" | "ssh",
   emails: string[],
@@ -40,7 +52,18 @@ export function accessPolicies(
           precedence: emails.length ? 2 : 1,
         }
       : undefined;
+  const closed =
+    role === "admin" && emails.length === 0
+      ? {
+          name: "fv-admin-enrollment-closed",
+          decision: "deny",
+          include: [{ everyone: {} }],
+          require: [],
+          precedence: 1,
+        }
+      : undefined;
   const policies = [
+    ...(closed ? [closed] : []),
     ...(emails.length ? [workforce] : []),
     ...(machine ? [machine] : []),
   ];

@@ -177,7 +177,15 @@ test("The deployment token grants only SSH and admin retains named MFA", () => {
     ]);
     assert.equal(ssh.machine?.precedence, allowed.length + 1);
   }
-  assert.throws(() => accessPolicies("admin", [], token));
+  assert.deepEqual(accessPolicies("admin", [], token).policies, [
+    {
+      name: "fv-admin-enrollment-closed",
+      decision: "deny",
+      include: [{ everyone: {} }],
+      require: [],
+      precedence: 1,
+    },
+  ]);
 });
 
 async function deploymentFixture(

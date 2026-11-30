@@ -1,3 +1,4 @@
+import { accessEmails } from "./access.ts";
 import {
   GetBucketAclCommand,
   GetBucketVersioningCommand,
@@ -568,9 +569,10 @@ export async function loadInputs(
     );
   for (const name of ["ACCESS_ADMIN_EMAILS", "ACCESS_SSH_EMAILS"]) {
     if (values[name])
-      z.array(z.email())
-        .min(1)
-        .parse(values[name].split(",").map((s) => s.trim()));
+      accessEmails(
+        values[name],
+        name === "ACCESS_ADMIN_EMAILS" ? "admin" : "ssh",
+      );
   }
   const host = Object.fromEntries(
     [...required, ...hostOptional]

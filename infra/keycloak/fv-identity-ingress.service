@@ -1,0 +1,23 @@
+[Unit]
+Description=Founder Village identity Tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=connector:/opt/fv-identity-ingress/connector
+ExecStart=/opt/fv-identity-ingress/cloudflared tunnel --no-autoupdate --disable-path-normalization=false --metrics 127.0.0.1:19001 run --token-file %d/connector
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

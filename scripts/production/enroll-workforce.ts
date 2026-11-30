@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { accessEmails } from "./access.ts";
 import { oidcSettings } from "./discovery.ts";
 import { openProductionVault } from "./vaultwarden.ts";
 import { BootstrapError, projectedCredential, stage } from "./workstation.ts";
@@ -14,11 +15,14 @@ const bindings = z.strictObject({
   OIDC_CLIENT_ID: singleLine,
   FV_APP_OIDC_CLIENT_ID: singleLine,
   OIDC_MFA_ACR: singleLine.refine((value) => !/\s/.test(value)),
-  ACCESS_ADMIN_EMAILS: singleLine.refine((value) =>
-    value
-      .split(",")
-      .every((email) => z.email().safeParse(email.trim()).success),
-  ),
+  ACCESS_ADMIN_EMAILS: singleLine.refine((value) => {
+    try {
+      accessEmails(value, "admin");
+      return true;
+    } catch {
+      return false;
+    }
+  }),
 });
 
 type Vault = NonNullable<Awaited<ReturnType<typeof openProductionVault>>>;
@@ -30,7 +34,7 @@ export async function enrollWorkforce(
   const parsed = bindings.safeParse(input);
   if (!parsed.success)
     throw new BootstrapError(
-      "Supply exactly six workforce bindings with single-line values, a single MFA assurance value and a comma-separated administrator email list.",
+      "Supply exactly six workforce bindings with single-line values, a single MFA assurance value and a comma-separated administrator email list or [] for closed enrollment.",
     );
   const incoming = new Map(Object.entries(parsed.data));
   const { values } = await vault.read();
