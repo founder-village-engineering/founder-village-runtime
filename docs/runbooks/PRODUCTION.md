@@ -6,7 +6,7 @@
 | --- | --- |
 | `api.foundervillage.org` | Public API through Cloudflare Tunnel |
 | `admin.foundervillage.org` | Admin through Cloudflare Access and runtime OIDC |
-| `id.foundervillage.org` | Keycloak issuer and shared member and administrator sign-in |
+| `auth.foundervillage.org` | Public sign-in entry and Keycloak issuer for members and administrators |
 | `ssh.foundervillage.org` | Operator SSH through a separate Access policy and a pinned host key |
 | `vault.foundervillage.org` | Vaultwarden for the web vault and Bitwarden clients through Cloudflare Tunnel |
 | `founder-village-app.pages.dev` | Primary Cloudflare Pages Direct Upload project |
@@ -17,7 +17,13 @@ PostgreSQL, RabbitMQ, Hasura and workers run on the runtime's private network. H
 
 ## Activate the Founder-operated identity provider and runtime
 
-Run `npm run production:activate` on the enrolled release workstation. It builds and signs the clean checkout, stages changed archive ranges over pinned SSH when a verified prior release is available, and prepares Keycloak on the VM. It verifies the identity Tunnel at `id.foundervillage.org`, enrolls the workforce registration in Vaultwarden, then promotes the runtime and publishes Pages. Each registered frontend receives its exact Keycloak callback. The provider's management console is available through the private operator route.
+Run `npm run production:activate` on the enrolled release workstation. It builds and signs the clean checkout, stages changed archive ranges over pinned SSH when a verified prior release is available, and prepares Keycloak on the VM. It verifies the identity Tunnel at `auth.foundervillage.org`, enrolls the workforce registration in Vaultwarden, then promotes the runtime and publishes Pages. Each registered frontend receives its exact Keycloak callback. The provider's management console is available through the private operator route.
+
+Opening `https://auth.foundervillage.org/` starts member sign-in through the app. The app creates the OAuth state and S256 PKCE challenge in the browser before returning to the branded Keycloak form. The issuer is `https://auth.foundervillage.org/realms/founder-village`. [Identity ingress](../../infra/keycloak/INGRESS.md)
+
+For the existing installation, `npm run production:activate -- issuer` moves the issuer and publishes the frontend using the signed runtime revision already serving. The workstation checks for previous-issuer administrator grants and actor references across the control and application databases. Keycloak checks enrollment before the hostname changes. A populated realm or existing actor mappings require an account migration.
+
+The update accepts the previous Founder issuer or the configured issuer in Vaultwarden. It signs a private configuration containing the new OIDC endpoints, promotes it through the native blue/green release procedure, and checks the running API, admin console and domain worker. Pages verification checks the deployed frontend revision and browser bindings. After the Tunnel retires the old protocol routes, Chromium opens the public sign-in URL and both app origins and verifies their PKCE handoffs. Rerun the same command after an interruption. `npm run production:activate -- preflight-issuer` runs the read-only runtime actor check. `npm run production:activate -- verify-browser` repeats the public browser check for the deployed frontend revision.
 
 A first launch preserves any explicitly enrolled administrator email policy. When the organization has enrolled nobody, the runner stores `[]` for `ACCESS_ADMIN_EMAILS` and Cloudflare Access blocks everyone on the runtime admin hostname. Authorizing a person requires an approved named MFA policy, Keycloak enrollment and a separate least-privilege runtime grant. The deployment identity receives no human or application privileges. [Identity enrollment](../../infra/keycloak/README.md)
 

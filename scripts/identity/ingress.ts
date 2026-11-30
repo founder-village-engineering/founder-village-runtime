@@ -1,4 +1,4 @@
-import { publicIdentityRequest } from "./public-request.ts";
+import { identityOrigin, publicIdentityRequest } from "./public-request.ts";
 import { boundedJson } from "../../packages/observability/http.ts";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -28,7 +28,9 @@ import { identityHost, identitySsh } from "./ssh.ts";
 import { installIdentityConnector } from "./ingress-connector.ts";
 
 const zoneName = "foundervillage.org";
-const hostname = "id." + zoneName;
+const hostname = new URL(identityOrigin).hostname;
+const legacyHostname = "id." + zoneName;
+const signIn = "https://foundervillage.org/auth/sign-in";
 const tunnelName = "founder-village-identity-production";
 const origin = "http://127.0.0.1:18080";
 const issuerPath = "/realms/" + KEYCLOAK_REALM;
@@ -48,10 +50,26 @@ export const identityPaths = [
     segment +
     ")*$",
 ];
-const routes = [
-  ...identityPaths.map((path) => ({ hostname, path, service: origin })),
-  { service: "http_status:404" },
-];
+export function identityRoutes(
+  includeLegacy: boolean,
+  keepLegacyProtocol: boolean,
+  includeEntry = true,
+) {
+  const protocol = (hostname: string) =>
+    identityPaths.map((path) => ({ hostname, path, service: origin }));
+  const entry = (hostname: string) => ({
+    hostname,
+    path: "^/$",
+    service: "http://127.0.0.1:18081",
+  });
+  return [
+    ...(includeEntry ? [entry(hostname)] : []),
+    ...protocol(hostname),
+    ...(includeEntry && includeLegacy ? [entry(legacyHostname)] : []),
+    ...(includeLegacy && keepLegacyProtocol ? protocol(legacyHostname) : []),
+    { service: "http_status:404" },
+  ];
+}
 const id = z.string().regex(/^[0-9a-f]{32}$/);
 const tunnelSchema = z.object({
   id: z.uuid(),
@@ -77,8 +95,8 @@ const cfgSchema = z.object({
 });
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-async function checkPublic(verifyIssuer: boolean) {
-  const base = "https://" + hostname;
+async function checkPublic(verifyIssuer: boolean, legacy: boolean) {
+  const base = identityOrigin;
   const probe = (path: string) =>
     publicIdentityRequest(base + path, {
       headers: { "cache-control": "no-cache" },
@@ -96,6 +114,28 @@ async function checkPublic(verifyIssuer: boolean) {
     }),
   );
   if (!verifyIssuer) return;
+  const root = await probe("/?from=ingress-check");
+  await root.body?.cancel();
+  if (root.status !== 302 || root.headers.get("location") !== signIn)
+    throw new Error("Identity root did not hand off to the member sign-in.");
+  if (legacy) {
+    const legacyProbe = (path: string) =>
+      fetch("https://" + legacyHostname + path, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(15_000),
+      });
+    const [bookmark, retired] = await Promise.all([
+      legacyProbe("/"),
+      legacyProbe(discoveryPath),
+    ]);
+    await Promise.all([bookmark.body?.cancel(), retired.body?.cancel()]);
+    if (
+      bookmark.status !== 302 ||
+      bookmark.headers.get("location") !== signIn ||
+      retired.status !== 404
+    )
+      throw new Error("Legacy hostname is not a sign-in bookmark.");
+  }
   const discovery = await probe(discoveryPath);
   if (discovery.status !== 200) throw new Error("Discovery is unavailable.");
   const jwksPath = issuerPath + "/protocol/openid-connect/certs";
@@ -111,7 +151,7 @@ async function checkPublic(verifyIssuer: boolean) {
 }
 
 async function main() {
-  const action = z.enum(["apply", "verify"]).parse(process.argv[2]);
+  const action = z.enum(["prepare", "apply", "verify"]).parse(process.argv[2]);
   const verify = action === "verify";
   process.umask(0o077);
   const home = await workstationDirectory(root);
@@ -158,8 +198,8 @@ async function main() {
       CF_ACCOUNT_ID: account,
       CF_ZONE_ID: zone.id,
       CF_ZONE_NAME: zoneName,
-      CF_MANAGED_NAMES: hostname,
-      CF_TUNNEL_NAMES: hostname,
+      CF_MANAGED_NAMES: [hostname, legacyHostname].join(","),
+      CF_TUNNEL_NAMES: [hostname, legacyHostname].join(","),
       CF_READ_TOKEN: read,
       ...(write ? { CF_WRITE_TOKEN: write } : {}),
     };
@@ -195,7 +235,10 @@ async function main() {
         "1",
       ]).then((r) => z.array(tunnelSchema).max(1).parse(r)[0]);
     stage = "check dedicated Tunnel and DNS ownership";
-    const before = await dns.inventory(hostname);
+    const [before, legacy] = await Promise.all([
+      dns.inventory(hostname),
+      dns.inventory(legacyHostname),
+    ]);
     let tunnel = await inventory();
     const pin = join(work, "tunnel.json"),
       intent = join(work, "creation.json");
@@ -208,12 +251,13 @@ async function main() {
         (await privateText(pin)) !== json({ ...owner, id: tunnel.id }))
     )
       throw new Error("Tunnel identity changed.");
-    if (
-      before &&
-      (before.type !== "CNAME" ||
-        before.content !== tunnel?.id + ".cfargotunnel.com")
-    )
-      throw new Error("Hostname already claimed.");
+    for (const record of [before, legacy])
+      if (
+        record &&
+        (record.type !== "CNAME" ||
+          record.content !== tunnel?.id + ".cfargotunnel.com")
+      )
+        throw new Error("Hostname already claimed.");
     if (
       tunnel &&
       !pinned &&
@@ -249,17 +293,50 @@ async function main() {
         };
       });
     };
+    stage = "establish pinned SSH to the identity host";
+    const target = await identityHost(root, home);
+    if (action !== "prepare") {
+      stage =
+        "verify the loopback sign-in handoff before routing public requests";
+      await identitySsh(
+        target,
+        "sudo -n bash -s",
+        [
+          "set -euo pipefail",
+          "cd /opt/fv-identity",
+          'test -n "$(docker compose ps --status running --quiet handoff)"',
+          `test "$(curl -fsS --max-time 5 -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:18081/)" = "302 ${signIn}"`,
+        ].join("\n"),
+      );
+    }
     stage = "apply and read back the identity hostname and path allowlist";
     let existing = await getRoutes();
+    // A repeat prepare after cutover must never reopen the old protocol.
+    const oldProtocol = existing.some(
+      (r) =>
+        r.hostname === legacyHostname &&
+        r.path &&
+        identityPaths.includes(r.path),
+    );
+    const hasEntry = existing.some(
+      (r) =>
+        r.hostname === hostname &&
+        r.path === "^/$" &&
+        r.service === "http://127.0.0.1:18081",
+    );
+    const routes = identityRoutes(
+      Boolean(legacy),
+      action === "prepare" && oldProtocol,
+      action !== "prepare" || hasEntry,
+    );
+    const owned = identityRoutes(true, true);
     const same = () => fingerprint(existing) === fingerprint(routes);
     if (!same()) {
       if (
         verify ||
         existing.some(
           (r) =>
-            !routes.some(
-              (expected) => fingerprint(r) === fingerprint(expected),
-            ),
+            !owned.some((expected) => fingerprint(r) === fingerprint(expected)),
         )
       )
         throw new Error("Existing rules require review.");
@@ -269,8 +346,6 @@ async function main() {
       existing = await getRoutes();
       if (!same()) throw new Error("Route read-back failed.");
     }
-    stage = "establish pinned SSH to the identity host";
-    const target = await identityHost(root, home);
     if (!verify) {
       stage = "install the protected connector on the pinned identity host";
       const token = z
@@ -294,6 +369,8 @@ async function main() {
     }
     stage = "publish and read back the scoped proxied identity CNAME";
     await dns.ensureTunnelRecord(hostname, tid, before, verify);
+    if (legacy)
+      await dns.ensureTunnelRecord(legacyHostname, tid, legacy, verify);
     console.log(
       "Verified the dedicated identity Tunnel, healthy connector, exact routes and proxied CNAME.",
     );
@@ -302,7 +379,7 @@ async function main() {
       : "verify public denial of the administrative and management paths";
     for (let i = 0; ; i++) {
       try {
-        await checkPublic(verify);
+        await checkPublic(verify, Boolean(legacy));
         break;
       } catch {
         if (i >= 11) throw new Error("Public identity verification failed.");
@@ -311,7 +388,7 @@ async function main() {
     }
     console.log(
       verify
-        ? "Verified public Founder identity discovery, signing keys and blocked management paths."
+        ? "Verified public sign-in handoff, canonical discovery, signing keys and blocked management paths."
         : "Verified public denial of private Keycloak endpoints.",
     );
   } catch (error) {
@@ -327,7 +404,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
     console.error(
       error instanceof BootstrapError
         ? error.message
-        : "Identity ingress requires apply or verify.",
+        : "Identity ingress requires prepare, apply or verify.",
     );
     process.exitCode = 1;
   });

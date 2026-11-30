@@ -1,12 +1,17 @@
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { frontends } from "../../packages/frontends/index.ts";
+import { boundedJson } from "../../packages/observability/http.ts";
 import type { prepare } from "../production-bootstrap.ts";
 import type { Architecture } from "../local-release.ts";
 import { verifyCheckoutBundle } from "../verify-release-bundle.ts";
 import { machineAccess } from "./access.ts";
 import { cloudApi } from "./discovery.ts";
 import { installedRuntimeCli, pinnedSshOptions } from "./ssh.ts";
+import { identityHost } from "../identity/ssh.ts";
+import { waitForBrowserDns } from "../identity/public-request.ts";
+import { auditRuntimeActors, promoteRuntimeIssuer } from "./issuer.ts";
 import {
   BootstrapError,
   digest,
@@ -134,6 +139,50 @@ async function frontendSource(home: string) {
   };
 }
 
+export async function verifySignInBrowser(home: string) {
+  await waitForBrowserDns();
+  const frontend = await frontendSource(home);
+  const app = frontends.find((entry) => entry.id === "founder-village-app")!;
+  const response = await fetch(app.productionOrigin + "/release.json", {
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok)
+    throw new BootstrapError(
+      "The published frontend release receipt is unavailable.",
+    );
+  const { revision } = z
+    .object({ revision: z.literal(frontend.revision), dirty: z.literal(false) })
+    .parse(await boundedJson(response));
+  await runQuiet(
+    join(frontend.repo, "node_modules/.bin/playwright"),
+    ["install", "chromium"],
+    {},
+    600_000,
+  );
+  await run(
+    "npm",
+    [
+      "--prefix",
+      frontend.repo,
+      "run",
+      "--silent",
+      "pages:browser",
+      "--",
+      revision,
+    ],
+    {},
+    undefined,
+    180_000,
+  );
+  console.log(
+    "Verified direct public sign-in, both app origins and browser S256 PKCE at frontend " +
+      revision +
+      ".",
+  );
+}
+
 async function firstLogin(p: Production) {
   const addr = p.manifest.provider.existing_server.ipv4;
   const opts = await pinnedSshOptions(
@@ -220,22 +269,40 @@ async function publicRuntime(p: Production) {
   }
 }
 
-export async function deploy(p: Production, runtimeOnly = false) {
+export async function deploy(
+  p: Production,
+  runtimeOnly = false,
+  issuerOnly = false,
+) {
+  const runtimeReceipt = join(p.home, "runtime-deployment.json");
+  if (issuerOnly) {
+    if (!p.sealed)
+      throw new BootstrapError(
+        "The active issuer update requires the enrolled production SSH route.",
+      );
+    const installed = z
+      .object({ runtime: z.string().regex(/^[a-f0-9]{40}$/) })
+      .parse(JSON.parse(await privateText(runtimeReceipt)));
+    p = { ...p, revision: installed.runtime };
+  }
   const frontend = runtimeOnly
     ? undefined
     : await stage(
         "The production frontend checkout or dependencies could not be verified.",
         () => frontendSource(p.home),
       );
-  await stage("Signed workstation release build or verification failed.", () =>
-    buildRuntimeBundle({
-      revision: p.revision,
-      architecture: p.manifest.provider.architecture,
-      releaseDir: p.releaseDir,
-      signer: p.keys.signer,
-      signers: p.keys.signers,
-    }),
-  );
+  if (!issuerOnly)
+    await stage(
+      "Signed workstation release build or verification failed.",
+      () =>
+        buildRuntimeBundle({
+          revision: p.revision,
+          architecture: p.manifest.provider.architecture,
+          releaseDir: p.releaseDir,
+          signer: p.keys.signer,
+          signers: p.keys.signers,
+        }),
+    );
   const machine = await stage(
     "Access deployment service credential could not be reconciled.",
     () =>
@@ -371,7 +438,6 @@ export async function deploy(p: Production, runtimeOnly = false) {
       900_000,
     );
   const receipt = join(p.home, "deployment.json");
-  const runtimeReceipt = join(p.home, "runtime-deployment.json");
   const runtimeState = (manifest: typeof p.manifest) => ({
     runtime: p.revision,
     settings: digest(
@@ -395,19 +461,57 @@ export async function deploy(p: Production, runtimeOnly = false) {
   const publishPages = async (
     manifest: typeof p.manifest,
     frontend: Frontend,
+    recordFullDeployment = true,
   ) => {
     for (const action of ["provision", "deploy", "verify"]) {
       await stage("Founder Village Pages " + action + " failed.", () =>
         pages(action, frontend),
       );
     }
-    await publish(receipt, desired(manifest, frontend), true);
+    if (recordFullDeployment)
+      await publish(receipt, desired(manifest, frontend), true);
     console.log(
       "Verified production Pages deployment and registered frontend origins.",
     );
   };
   try {
     await publish(file, json(p.manifest));
+    if (issuerOnly && frontend) {
+      await firewall();
+      await publicRuntime(p);
+      await auditRuntimeActors(process.cwd(), p.home);
+      if (workstationBackup)
+        await stage(
+          "Runtime recovery point verification failed before the issuer update.",
+          () =>
+            hostRun(tunnel, cli + " backup verify").catch(() =>
+              verifyWorkstationRecovery(tunnel),
+            ),
+        );
+      await stage(
+        "Signed issuer configuration promotion or running issuer verification failed.",
+        async () => {
+          await promoteRuntimeIssuer(
+            await identityHost(process.cwd(), p.home),
+            p.revision,
+            p.home,
+            p.manifest.auth,
+          );
+        },
+      );
+      await retry(() => publicRuntime(p));
+      try {
+        await pages("verify", frontend);
+        console.log(
+          "Verified the running issuer and existing Pages configuration.",
+        );
+        return false;
+      } catch {
+        // Reconcile new frontend code, a changed binding or an interrupted publication.
+      }
+      await publishPages(p.manifest, frontend, false);
+      return false;
+    }
     const pagesCurrent =
       frontend &&
       p.sealed &&

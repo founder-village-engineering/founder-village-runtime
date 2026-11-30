@@ -19,11 +19,13 @@ import {
 import { identityHost, identitySsh } from "./ssh.ts";
 import { enrollIdentityHost } from "./host-enroll.ts";
 import { identityImages } from "./host-images.ts";
+import { prepareHandoffImage } from "./handoff-image.ts";
 import { backupIdentity } from "./host-backup.ts";
 import { buildLoginTheme } from "./host-theme.ts";
 import { verifyOperator } from "./operator.ts";
 import { hashFile } from "../local-release.ts";
 import { realm } from "./realm.ts";
+import { identityOrigin } from "./public-request.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 type Host = Awaited<ReturnType<typeof identityHost>>;
@@ -57,6 +59,44 @@ async function apply(dir: string, home: string, host: Host) {
   await stage("Container engine installation or verification failed.", () =>
     engine(host),
   );
+  const previousOrigin = await identitySsh(
+    host,
+    "sudo -n bash -s",
+    [
+      "set -euo pipefail",
+      "if ! test -d /opt/fv-identity; then exit 0; fi",
+      "cd /opt/fv-identity",
+      'docker compose config --format json | python3 -I -c \'import json,sys; print(json.load(sys.stdin)["services"]["keycloak"]["environment"]["KC_HOSTNAME"])\'',
+    ].join("\n"),
+  );
+  if (previousOrigin && previousOrigin !== identityOrigin) {
+    if (previousOrigin !== "https://id.foundervillage.org")
+      throw new BootstrapError(
+        "The installed issuer differs from the expected migration source.",
+      );
+    const empty = await identitySsh(
+      host,
+      "sudo -n bash -s",
+      [
+        "set -euo pipefail",
+        "cd /opt/fv-identity",
+        "docker compose exec -T postgres psql -XAtq -v ON_ERROR_STOP=1 -U keycloak -d keycloak <<'SQL'",
+        "SELECT count(*) = 1 AND NOT EXISTS (SELECT 1 FROM user_entity u JOIN realm r ON u.realm_id = r.id WHERE r.name = 'founder-village') FROM realm WHERE name = 'founder-village';",
+        "SQL",
+      ].join("\n"),
+    );
+    if (empty !== "t")
+      throw new BootstrapError(
+        "The issuer change requires account and passkey migration for the existing realm.",
+      );
+    await stage(
+      "Pre-migration identity backup or isolated restore failed.",
+      () => backupIdentity(dir, home, host, false),
+    );
+    console.log(
+      "Verified the empty Founder realm and restored its pre-migration identity backup.",
+    );
+  }
   const images = await stage(
     "Signed offline identity image preparation or loading failed.",
     () => identityImages(root, home, host),
@@ -80,6 +120,10 @@ async function apply(dir: string, home: string, host: Host) {
     })
     .parse(JSON.parse(await privateText(keyFile)));
   const inputs: Record<string, string> = {
+    "handoff.Caddyfile": await readFile(
+      join(root, "infra/keycloak/handoff.Caddyfile"),
+      "utf8",
+    ),
     "compose.yml": await readFile(
       join(root, "infra/keycloak/compose.yml"),
       "utf8",
@@ -94,6 +138,8 @@ async function apply(dir: string, home: string, host: Host) {
       images.kc +
       "\nIDENTITY_POSTGRES_IMAGE=" +
       images.pg +
+      "\nIDENTITY_ORIGIN=" +
+      identityOrigin +
       "\n",
     "postgres.env":
       "POSTGRES_USER=keycloak\nPOSTGRES_DB=keycloak\nPOSTGRES_PASSWORD=" +
@@ -116,6 +162,10 @@ async function apply(dir: string, home: string, host: Host) {
   if (!/^\/opt\/\.fv-id-config\.[a-zA-Z0-9]{8}$/.test(stageDir))
     throw new Error("Invalid staging path");
   try {
+    const handoff = await stage(
+      "Preparing the pinned sign-in handoff image failed.",
+      () => prepareHandoffImage(root, tmp, host),
+    );
     const themeDir = join(tmp, "theme");
     const theme = await buildLoginTheme(root, themeDir);
     const archive = join(tmp, "theme.tar");
@@ -124,10 +174,18 @@ async function apply(dir: string, home: string, host: Host) {
     });
     inputs["theme.sha256"] = theme.manifest;
     inputs[".env"] += "IDENTITY_THEME_VERSION=" + theme.version + "\n";
+    inputs[".env"] += "IDENTITY_HANDOFF_IMAGE=" + handoff.tag + "\n";
+    inputs[".env"] +=
+      "IDENTITY_HANDOFF_CONFIG=" + digest(inputs["handoff.Caddyfile"]!) + "\n";
     const sums =
       Object.entries(inputs)
         .map(([name, value]) => digest(value) + "  " + name)
         .concat((await hashFile(archive)) + "  theme.tar")
+        .concat(
+          handoff.archive
+            ? [(await hashFile(handoff.archive)) + "  handoff-image.tar"]
+            : [],
+        )
         .join("\n") + "\n";
     await publish(join(tmp, "identity.sha256"), sums);
     await run("ssh-keygen", [
@@ -160,6 +218,13 @@ async function apply(dir: string, home: string, host: Host) {
       "sudo -n tee " + stageDir + "/theme.tar >/dev/null",
       createReadStream(archive),
     );
+    if (handoff.archive)
+      await identitySsh(
+        host,
+        "sudo -n tee " + stageDir + "/handoff-image.tar >/dev/null",
+        createReadStream(handoff.archive),
+        900_000,
+      );
     const install = [
       "set -euo pipefail",
       "umask 077",
@@ -178,22 +243,25 @@ async function apply(dir: string, home: string, host: Host) {
       '  test -z "$(docker ps -aq --filter label=com.docker.compose.project=fv-identity)"',
       '  test -z "$(docker volume ls -q --filter name=^fv-identity_)"',
       '  test -z "$(docker network ls -q --filter name=^fv-identity_)"',
-      '  for port in 18080 19000; do test -z "$(ss -ltnH sport = :$port)"; done',
+      '  for port in 18080 18081 19000; do test -z "$(ss -ltnH sport = :$port)"; done',
       '  install -d -m 0700 "$root"; echo ' +
         host.project +
         ' > "$root/owner"; fi',
       'for secret in postgres.env keycloak.env; do if test -e "$root/$secret"; then cmp -s "$secret" "$root/$secret"; fi; done',
+      'if test -z "$(docker ps -q --filter label=com.docker.compose.project=fv-identity --filter label=com.docker.compose.service=handoff)"; then test -z "$(ss -ltnH sport = :18081)"; fi',
+      handoff.install,
       "mkdir theme; tar --extract --file theme.tar --directory theme --no-same-owner --no-same-permissions",
       "(cd theme && sha256sum --check --status ../theme.sha256)",
       "chmod -R u=rwX,go=rX theme",
       'test ! -L "$root/themes"; install -d -m 0700 "$root/themes"',
       'release="$root/themes/' + theme.version + '"',
       'test ! -L "$release"; if test -d "$release"; then diff -qr theme "$release" >/dev/null; else mv -T theme "$release"; fi',
-      'for name in .env postgres.env keycloak.env compose.yml realm.json; do install -m 0600 "$name" "$root/$name.next"; test "$name" != realm.json || chmod 0644 "$root/$name.next"; mv -Tf "$root/$name.next" "$root/$name"; done',
+      'for name in .env postgres.env keycloak.env compose.yml realm.json handoff.Caddyfile; do install -m 0600 "$name" "$root/$name.next"; case "$name" in realm.json|handoff.Caddyfile) chmod 0644 "$root/$name.next";; esac; mv -Tf "$root/$name.next" "$root/$name"; done',
       "install -m 0644 fv-identity.service /etc/systemd/system/fv-identity.service",
       'systemctl daemon-reload; systemctl enable --now fv-identity.service; cd "$root"; docker compose up --detach --no-build --pull never >/dev/null',
       "curl --retry 60 --retry-all-errors --retry-delay 2 --max-time 5 -fsS -o /dev/null http://127.0.0.1:19000/health/ready",
-      'curl -fsS http://127.0.0.1:18080/realms/founder-village/.well-known/openid-configuration | python3 -I -c \'import json,sys; assert json.load(sys.stdin)["issuer"] == "https://id.foundervillage.org/realms/founder-village"\'',
+      `test "$(curl -fsS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:18081/)" = "302 https://foundervillage.org/auth/sign-in"`,
+      `curl -fsS http://127.0.0.1:18080/realms/${realm.realm}/.well-known/openid-configuration | python3 -I -c 'import json,sys; assert json.load(sys.stdin)["issuer"] == "${identityOrigin}/realms/${realm.realm}"'`,
     ].join("\n");
     await stage(
       "Identity service installation or private readiness failed.",

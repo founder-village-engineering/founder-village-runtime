@@ -1,12 +1,20 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { identityOrigin } from "./public-request.ts";
+import { verifySignInBrowser } from "../production/deploy.ts";
+import {
+  auditRuntimeActors,
+  previousIdentityOrigin,
+} from "../production/issuer.ts";
 import { keycloakBindings } from "../../packages/keycloak/realm.ts";
 import { enrollWorkforce } from "../production/enroll-workforce.ts";
 import { openProductionVault } from "../production/vaultwarden.ts";
 import {
   BootstrapError,
   credential,
+  stage,
   useVaultwardenBindings,
+  workstationDirectory,
 } from "../production/workstation.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -31,17 +39,8 @@ async function execute(script: string, ...args: string[]) {
   });
 }
 
-async function main() {
-  if (process.argv.length !== 2)
-    throw new BootstrapError("Usage: npm run production:activate");
-  process.chdir(root);
-  await execute("production-entry", "stage-runtime-parallel");
-  await execute("identity/host", "apply");
-  await execute("identity/operator", "verify");
-  await execute("identity/ingress", "apply");
-  await execute("identity/ingress", "verify");
-  await execute("identity/realm", "verify");
-  const values = keycloakBindings("https://id.foundervillage.org");
+async function enrollIdentity() {
+  const values = keycloakBindings(identityOrigin);
   const vault = (await openProductionVault(true))!;
   useVaultwardenBindings((await vault.read()).values);
   await enrollWorkforce(
@@ -54,9 +53,52 @@ async function main() {
       ACCESS_ADMIN_EMAILS: (await credential("ACCESS_ADMIN_EMAILS")) ?? "[]",
     },
     vault,
+    keycloakBindings(previousIdentityOrigin).OIDC_ISSUER,
   );
   console.log("Verified and enrolled the Founder Village Keycloak bindings.");
-  await execute("production-entry", "apply");
+}
+
+async function main() {
+  const [mode = "full", ...extra] = process.argv.slice(2);
+  if (
+    extra.length ||
+    ![
+      "full",
+      "issuer",
+      "preflight-issuer",
+      "consumers",
+      "verify-browser",
+    ].includes(mode)
+  )
+    throw new BootstrapError(
+      "Usage: npm run production:activate -- [issuer|preflight-issuer|consumers|verify-browser]",
+    );
+  process.chdir(root);
+  const home = await workstationDirectory(root);
+  const browser = () =>
+    stage(
+      "Direct public sign-in or deployed frontend browser verification failed.",
+      () => verifySignInBrowser(home),
+    );
+  if (mode === "verify-browser") return browser();
+  if (mode === "full")
+    await execute("production-entry", "stage-runtime-parallel");
+  await auditRuntimeActors(root, home);
+  console.log("Verified the runtime issuer migration precondition.");
+  if (mode === "preflight-issuer") return;
+  if (mode !== "consumers") {
+    await execute("identity/ingress", "prepare");
+    await execute("identity/host", "apply");
+    await execute("identity/operator", "verify");
+  }
+  await execute("identity/realm", "verify");
+  await enrollIdentity();
+  await execute("production-entry", mode === "full" ? "apply" : "apply-issuer");
+  if (mode !== "consumers") {
+    await execute("identity/ingress", "apply");
+    await execute("identity/ingress", "verify");
+    await browser();
+  }
 }
 
 main().catch((error: unknown) => {

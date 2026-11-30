@@ -283,7 +283,11 @@ async function main() {
   const vault = await openProductionVault();
   const stored = vault && (await vault.read()).values;
   useVaultwardenBindings(stored ?? new Map());
-  if (["preflight", "prepare", "apply", "apply-runtime"].includes(action)) {
+  if (
+    ["preflight", "prepare", "apply", "apply-runtime", "apply-issuer"].includes(
+      action,
+    )
+  ) {
     const report = await credentialPreflight();
     if (action === "preflight" || !report.credentialProjectionComplete) {
       process.stdout.write(
@@ -464,14 +468,23 @@ async function main() {
     }
     const prepareGeneration = (issue: boolean) =>
       withWork((work) => prepare(root, home, work, keys, issue));
-    const applying = action === "apply" || action === "apply-runtime";
+    const applying = ["apply", "apply-runtime", "apply-issuer"].includes(
+      action,
+    );
     const prepared = await prepareGeneration(applying);
     console.log(
       "Verified production inputs available in FV_PRODUCTION_HOME/current.",
     );
     // Rediscover the Access audience and sealed firewall before publishing their
     // final generation. Previously published configurations stay immutable.
-    if (applying && (await deploy(prepared, action === "apply-runtime")))
+    if (
+      applying &&
+      (await deploy(
+        prepared,
+        action === "apply-runtime",
+        action === "apply-issuer",
+      ))
+    )
       await prepareGeneration(false);
   } finally {
     db.close();

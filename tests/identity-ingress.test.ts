@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { identityPaths } from "../scripts/identity/ingress.ts";
+import { identityPaths, identityRoutes } from "../scripts/identity/ingress.ts";
 
 test("public identity routes admit only the Founder sign-in protocol and login assets", () => {
   const rules = identityPaths.map((path) => new RegExp(path));
@@ -25,4 +25,34 @@ test("public identity routes admit only the Founder sign-in protocol and login a
     "/metrics",
   ])
     assert(!allowed(path), path);
+});
+
+test("identity cutover keeps the old protocol during preparation and retires it to a sign-in bookmark", () => {
+  const discovery = "/realms/founder-village/.well-known/openid-configuration";
+  const service = (
+    rules: ReturnType<typeof identityRoutes>,
+    host: string,
+    path: string,
+  ) =>
+    rules.find(
+      (rule) =>
+        !("hostname" in rule) ||
+        (rule.hostname === host && new RegExp(rule.path!).test(path)),
+    )?.service;
+  const prepare = identityRoutes(true, true, false);
+  const final = identityRoutes(true, false);
+  const canonical = "auth.foundervillage.org";
+  const legacy = "id.foundervillage.org";
+  for (const host of [canonical, legacy]) {
+    assert.equal(service(prepare, host, discovery), "http://127.0.0.1:18080");
+    assert.equal(service(prepare, host, "/"), "http_status:404");
+    assert.equal(service(final, host, "/"), "http://127.0.0.1:18081");
+    assert.equal(service(final, host, "/admin/"), "http_status:404");
+  }
+  assert.equal(service(final, canonical, discovery), "http://127.0.0.1:18080");
+  assert.equal(service(final, legacy, discovery), "http_status:404");
+  assert.equal(
+    service(identityRoutes(false, false), legacy, "/"),
+    "http_status:404",
+  );
 });

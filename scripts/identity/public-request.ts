@@ -1,8 +1,39 @@
-import { resolve4 } from "node:dns/promises";
+import { lookup, resolve4, resolveSoa } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 
-export const identityOrigin = "https://id.foundervillage.org";
+export const identityOrigin = "https://auth.foundervillage.org";
+
+// Browsers using the workstation resolver can retain an NXDOMAIN answer after
+// the Tunnel is public. Exercise their normal DNS path before attesting sign-in.
+export async function waitForBrowserDns() {
+  const hostname = new URL(identityOrigin).hostname;
+  let deadline = 0;
+  for (;;) {
+    try {
+      await lookup(hostname);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOTFOUND" && code !== "EAI_AGAIN") throw error;
+      if (!deadline) {
+        await resolve4(hostname);
+        const zone = hostname.slice(hostname.indexOf(".") + 1);
+        const soa = await resolveSoa(zone);
+        deadline = Date.now() + 1000 * (Math.min(soa.minttl, 3600) + 60);
+        console.log(
+          "Public auth DNS is published. Waiting for the workstation resolver's cached negative answer to expire.",
+        );
+      }
+      if (Date.now() >= deadline)
+        throw new Error(
+          "The workstation resolver still cannot resolve the public auth hostname.",
+        );
+      await delay(10_000);
+    }
+  }
+}
 
 export async function publicIdentityRequest(
   input: URL | string,

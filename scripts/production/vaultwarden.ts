@@ -184,7 +184,10 @@ export async function openProductionVault(required = false) {
     return { record, values };
   }
 
-  async function mergeFields(incoming: ReadonlyMap<string, string>) {
+  async function mergeFields(
+    incoming: ReadonlyMap<string, string>,
+    expectedIssuer?: string,
+  ) {
     const { record, values } = await read();
     let added = 0;
     for (const [name, value] of incoming) {
@@ -193,11 +196,15 @@ export async function openProductionVault(required = false) {
           "A projected production credential has an invalid format.",
         );
       const saved = values.get(name);
-      if (saved !== undefined && saved !== value)
+      const replacingIssuer =
+        name === "OIDC_ISSUER" &&
+        expectedIssuer !== undefined &&
+        saved === expectedIssuer;
+      if (saved !== undefined && saved !== value && !replacingIssuer)
         throw new BootstrapError(
           "The stored Vaultwarden value differs for " + name + ".",
         );
-      if (saved === undefined) {
+      if (saved !== value) {
         values.set(name, value);
         added++;
       }
@@ -224,7 +231,10 @@ export async function openProductionVault(required = false) {
     return { added, values: verified };
   }
 
-  async function merge(incoming: ReadonlyMap<string, string>) {
+  async function merge(
+    incoming: ReadonlyMap<string, string>,
+    expectedIssuer?: string,
+  ) {
     // Each provider enrolls fields on the same note. Serialize the complete
     // read/edit/read-back sequence for commands using this workstation profile.
     const db = await acquireWorkstationLock(
@@ -232,7 +242,7 @@ export async function openProductionVault(required = false) {
       "Another enrollment is updating the Vaultwarden item.",
     );
     try {
-      return await mergeFields(incoming);
+      return await mergeFields(incoming, expectedIssuer);
     } finally {
       db.close();
     }

@@ -7,11 +7,11 @@ import {
 } from "../production/workstation.ts";
 import { identityHost, identitySsh } from "./ssh.ts";
 import { realm } from "./realm.ts";
+import { identityOrigin } from "./public-request.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const base = "http://127.0.0.1:18080";
-const curl =
-  "curl -q --fail --silent --max-time 20 --noproxy '*' -H 'Host: id.foundervillage.org' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Port: 443'";
+const curl = `curl -q --fail --silent --max-time 20 --noproxy '*' -H 'Host: ${new URL(identityOrigin).host}' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Port: 443'`;
 const operator = z.object({
   adminUsername: z.string().min(1),
   adminPassword: z.string().min(1),

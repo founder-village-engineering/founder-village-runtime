@@ -73,6 +73,18 @@ test("workforce enrollment validates the complete registration before merging th
   await enrollWorkforce(input, vault);
   await enrollWorkforce(input, vault);
   assert.deepEqual(Object.fromEntries(values), input);
+  const previousIssuer = "https://old-identity.example.test/tenant";
+  values.set("OIDC_ISSUER", previousIssuer);
+  await assert.rejects(
+    enrollWorkforce(input, vault),
+    /differs for OIDC_ISSUER/,
+  );
+  await assert.rejects(
+    enrollWorkforce(input, vault, issuer),
+    /differs for OIDC_ISSUER/,
+  );
+  await enrollWorkforce(input, vault, previousIssuer);
+  assert.deepEqual(Object.fromEntries(values), input);
   await assert.rejects(
     enrollWorkforce({ ...input, OIDC_AUDIENCE: "other" }, vault),
     /differs for OIDC_AUDIENCE\.$/,

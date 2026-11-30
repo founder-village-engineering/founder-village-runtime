@@ -1,0 +1,15 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	@entry {
+		path /
+		method GET HEAD
+	}
+	header Referrer-Policy no-referrer
+	redir @entry https://foundervillage.org/auth/sign-in 302
+	respond 404
+}

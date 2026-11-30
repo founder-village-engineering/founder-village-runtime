@@ -30,6 +30,7 @@ type Vault = NonNullable<Awaited<ReturnType<typeof openProductionVault>>>;
 export async function enrollWorkforce(
   input: unknown,
   vault: Pick<Vault, "read" | "merge">,
+  expectedIssuer?: string,
 ) {
   const parsed = bindings.safeParse(input);
   if (!parsed.success)
@@ -42,7 +43,9 @@ export async function enrollWorkforce(
     const projected = await projectedCredential(name);
     if (
       (projected !== undefined && projected !== value) ||
-      (values.has(name) && values.get(name) !== value)
+      (values.has(name) &&
+        values.get(name) !== value &&
+        !(name === "OIDC_ISSUER" && values.get(name) === expectedIssuer))
     )
       throw new BootstrapError(
         "Existing workforce binding differs for " + name + ".",
@@ -52,7 +55,7 @@ export async function enrollWorkforce(
     "Workforce issuer discovery or OIDC registration validation failed.",
     () => oidcSettings(parsed.data),
   );
-  await vault.merge(incoming);
+  await vault.merge(incoming, expectedIssuer);
 }
 
 async function main() {

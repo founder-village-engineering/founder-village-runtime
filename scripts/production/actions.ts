@@ -9,6 +9,7 @@ const actions = [
   "prepare",
   "apply",
   "apply-runtime",
+  "apply-issuer",
 ];
 export const bootstrapUsage =
   "Usage: npm run production:bootstrap -- " + actions.join("|");

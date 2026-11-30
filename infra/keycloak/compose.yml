@@ -1,5 +1,20 @@
 name: fv-identity
 services:
+  handoff:
+    image: ${IDENTITY_HANDOFF_IMAGE:?}
+    pull_policy: never
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/data, /config]
+    ports: ["127.0.0.1:18081:8080"]
+    volumes: [./handoff.Caddyfile:/etc/caddy/Caddyfile:ro]
+    labels:
+      org.foundervillage.handoff-config: ${IDENTITY_HANDOFF_CONFIG:?}
+    mem_limit: 48m
+    networks: [handoff]
   postgres:
     image: ${IDENTITY_POSTGRES_IMAGE:?}
     pull_policy: never
@@ -22,7 +37,7 @@ services:
     depends_on: {postgres: {condition: service_healthy}}
     env_file: [keycloak.env]
     environment:
-      KC_HOSTNAME: https://id.foundervillage.org
+      KC_HOSTNAME: ${IDENTITY_ORIGIN:?}
       KC_HOSTNAME_STRICT: "true"
       KC_HTTP_ENABLED: "true"
       KC_PROXY_HEADERS: xforwarded
@@ -37,5 +52,5 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     networks: [identity]
-networks: {identity: {}}
+networks: {identity: {}, handoff: {}}
 volumes: {database: {}}

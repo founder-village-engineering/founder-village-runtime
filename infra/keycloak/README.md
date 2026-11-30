@@ -30,3 +30,15 @@ For a lost credential, use an enrolled backup key or verify the person's identit
 Startup realm import initializes a new realm and skips an existing realm. Existing installations need explicit changes to the affected client, audience mapper or authentication flow when the release changes that configuration. Compare exact callbacks and verify a member and an administrator before promotion. Avoid replacing an occupied realm with an exported userless template. [Keycloak realm import behavior](https://www.keycloak.org/server/importExport)
 
 The actor stored by the runtime combines the exact issuer URL and subject. Back up and restore the provider database with its user IDs, registered credentials, realm signing keys and client configuration. Preserve the public issuer and WebAuthn relying-party domain during recovery. For an issuer migration, privately inventory the existing actor references and verify each old-to-new actor mapping, application grants and owned records before switching traffic. Email address alone is insufficient for linking identities.
+
+### Move the initial issuer to the public auth hostname
+
+On an existing Founder Village installation, run the following from the enrolled release workstation with the runtime and frontend checkouts available.
+
+```sh
+npm run production:activate -- issuer
+```
+
+The workflow prepares DNS, checks for existing accounts and old issuer references, and verifies an encrypted identity backup before changing the initial issuer. It installs the signed Keycloak configuration, updates Vaultwarden, promotes the issuer settings on the installed runtime revision and publishes the frontend. A final check follows the public sign-in entry and verifies that management routes stay private.
+
+An interrupted migration can be retried with the same command. The public entry point is `https://auth.foundervillage.org/`. The original `id.foundervillage.org` bookmark forwards visitors to the app's sign-in entry after cutover. [Ingress rules](INGRESS.md)
