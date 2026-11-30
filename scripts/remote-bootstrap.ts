@@ -25,12 +25,16 @@ const options = z
     allowedSigners: z.string(),
     releaseDirectory: z.string(),
     config: z.string(),
+    stageRevision: z
+      .string()
+      .regex(/^[a-f0-9]{40}$/)
+      .optional(),
   })
   .strict();
 const target = z.object({
   project: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
   environment: z.enum(["staging", "production"]),
-  cloudflare: z.object({ ssh_domain: z.string().nullish() }),
+  cloudflare: z.object({ ssh_domain: z.string().nullish() }).optional(),
   provider: z.object({
     architecture: z.enum(["amd64", "arm64"]).default("amd64"),
     image: z.string(),
@@ -60,7 +64,7 @@ async function privateFile(file: string) {
 }
 
 let step = "read private bootstrap configuration";
-try {
+async function main() {
   const args = options.parse(
     JSON.parse((await privateFile(process.argv[2] ?? "")).toString()),
   );
@@ -71,19 +75,31 @@ try {
   );
   const arch = provider.architecture;
   step = "validate the runtime manifest and SSH target";
-  await exec("bin/fv", ["--config", configFile, "validate"], {
-    timeout: 120_000,
-  });
+  const staging = args.stageRevision !== undefined;
+  if (staging) {
+    if (
+      environment !== "production" ||
+      provider.existing_server?.ipv4 !== args.host
+    )
+      throw new Error(
+        "Private staging requires the audited direct production target.",
+      );
+  } else {
+    await exec("bin/fv", ["--config", configFile, "validate"], {
+      timeout: 120_000,
+    });
+  }
   const sshOptions = await pinnedSshOptions(
     args,
     provider.existing_server?.ipv4,
-    cloudflare.ssh_domain,
+    cloudflare?.ssh_domain,
   );
   async function ssh(
     user: "fv" | "root",
     command: string,
     timeout: number,
     input?: Buffer | Readable,
+    compress = false,
   ) {
     const identity =
       user === "root"
@@ -93,6 +109,7 @@ try {
       "ssh",
       [
         ...sshOptions,
+        ...(compress ? ["-C"] : []),
         ...(identity ? ["-i", path.resolve(identity)] : []),
         "-l",
         user,
@@ -122,12 +139,21 @@ try {
   step = "verify the independently pinned workstation signature and platform";
   const { directory, manifest, signature, signers, metadata } =
     await readSignedRelease(args.releaseDirectory, args.allowedSigners, arch);
+  if (
+    staging &&
+    (metadata.revision !== args.stageRevision ||
+      metadata.checkoutRevision !== args.stageRevision ||
+      metadata.sourceKind !== "git-commit")
+  )
+    throw new Error(
+      "Private staging requires the requested committed release.",
+    );
   const bytes = new Map<string, Buffer>([
-    ["runtime.json", config],
     ["source-manifest.json", manifest],
     ["source-manifest.json.sig", signature],
     ["signers", signers],
   ]);
+  if (!staging) bytes.set("runtime.json", config);
   const paths = new Map<string, string>();
   const hashes = new Map<string, string>(
     Array.from(bytes, ([k, v]) => [k, digest(v)]),
@@ -144,14 +170,23 @@ try {
     // uncompressed archive size when Docker loads the protected candidate.
     unpacked += size;
   }
-  const requiredKiB = Math.ceil((upload + unpacked) / 1024) + 2 * 1024 * 1024;
+  const requiredKiB =
+    Math.ceil((upload + (staging ? 0 : unpacked)) / 1024) + 2 * 1024 * 1024;
+  const cacheHost = [
+    'test ! -L /opt; test -d /opt; test "$(stat -c %u /opt)" = 0; test -z "$(find /opt -maxdepth 0 -perm /022 -print)"',
+    "test ! -L /etc/fv; test ! -L /etc/fv-runtime-owner; test ! -L /opt/founder-village",
+    'if test -e /etc/fv; then test -d /etc/fv; test "$(stat -c %u /etc/fv)" = 0; test -z "$(find /etc/fv -maxdepth 0 -perm /022 -print)"; fi',
+    "if test -e /opt/founder-village; then test -f /etc/fv-runtime-owner; test -f /etc/fv/release.allowed_signers; fi",
+    'if test -e /etc/fv-runtime-owner; then test -f /etc/fv-runtime-owner; test "$(stat -c %u /etc/fv-runtime-owner)" = 0; test -z "$(find /etc/fv-runtime-owner -maxdepth 0 -perm /022 -print)"; fi',
+    'if test -e /etc/fv/release.allowed_signers; then test -f /etc/fv/release.allowed_signers; test -z "$(find /etc/fv/release.allowed_signers -maxdepth 0 -perm /022 -print)"; fi',
+  ].join("\n");
   const preflight = [
     "set -eu",
     ". /etc/os-release",
     "command -v ssh-keygen >/dev/null",
-    `test "$(df -Pk /opt | awk 'NR==2{print $4}')" -ge ${requiredKiB}`,
+    ...(staging ? [cacheHost] : []),
     `if test -e /etc/fv/release.allowed_signers || test -L /etc/fv/release.allowed_signers; then test ! -L /etc/fv/release.allowed_signers; test "$(stat -c %u /etc/fv/release.allowed_signers)" = 0; echo "${digest(signers)}  /etc/fv/release.allowed_signers" | sha256sum --check --status; fi`,
-    `test "$ID" = ubuntu && test "ubuntu-$VERSION_ID" = ${sh(provider.image)}`,
+    `test "$ID" = ubuntu; test "ubuntu-$VERSION_ID" = ${sh(provider.image)}`,
     `test "$(dpkg --print-architecture)" = ${sh(arch)}`,
     `test "$(hostname -s)" = ${sh(project)}`,
     `if test -f /etc/fv-runtime-owner; then test "$(cat /etc/fv-runtime-owner)" = ${sh(project)}; fi`,
@@ -179,14 +214,74 @@ try {
       `/bin/bash -c ${sh(preflight + "\n" + enroll)} fv-enroll ${sh(key)}`,
       90_000,
     );
-    step = "confirm a new operator SSH session before disabling root SSH";
+    step = "confirm a new operator SSH session";
     await ssh("fv", elevated(preflight), 30_000);
   }
 
+  const cache = "/opt/.fv-staged-" + metadata.revision;
+  const manifestHash = digest(manifest);
+  // All paths and executable hashes come from fixed names and an independently
+  // verified signed manifest. Never execute uploaded code before both checks.
+  const verifyUpload = [
+    "set -eu",
+    'test "$(stat -c %u:%a .)" = 0:700',
+    'for name in signers source-manifest.json source-manifest.json.sig fv source.tar runtime.tar image.tar sbom.cdx.json; do test ! -L "$name" && test -f "$name" && test "$(stat -c %u "$name")" = 0 || exit 1; done',
+    `printf '%s\\n' ${sh(digest(signers) + "  signers")} ${sh(manifestHash + "  source-manifest.json")} ${sh(metadata.binarySha256 + "  fv")} | sha256sum --check --status`,
+    "ssh-keygen -Y verify -f signers -I founder-village-release -n fv-release-v3 -s source-manifest.json.sig <source-manifest.json >/dev/null",
+    `./fv bundle-verify-upload . "$PWD/signers" ${arch} ${metadata.revision}`,
+  ].join("\n");
+  const verifyCache = async () => {
+    step = "verify the private cache through a new pinned SSH session";
+    const checked = await ssh(
+      "fv",
+      elevated(
+        [
+          preflight,
+          cacheHost,
+          `test ! -L ${cache}; cd ${cache}`,
+          verifyUpload,
+          `printf '%s' ${manifestHash}`,
+        ].join("\n"),
+      ),
+      1_800_000,
+    );
+    if (checked !== manifestHash)
+      throw new Error("Staged release proof failed.");
+  };
+  const receipt = () =>
+    console.log(
+      JSON.stringify({
+        revision: metadata.revision,
+        architecture: arch,
+        manifestSha256: manifestHash,
+      }),
+    );
+  let cached = false;
+  if (environment === "production") {
+    const found = await ssh(
+      "fv",
+      elevated(
+        `set -eu; test ! -L ${cache}; if test -d ${cache}; then echo staged; else test ! -e ${cache}; echo absent; fi`,
+      ),
+      30_000,
+    );
+    if (found !== "staged" && found !== "absent")
+      throw new Error("Unexpected staging cache status.");
+    cached = found === "staged";
+    if (cached) {
+      await verifyCache();
+      if (staging) {
+        receipt();
+        return;
+      }
+    }
+  }
   step = "create protected temporary upload storage";
   const temporary = await ssh(
     "fv",
-    elevated("umask 077; mktemp -d /opt/.fv-bootstrap.XXXXXXXXXX"),
+    elevated(
+      `set -eu; umask 077; test "$(df -Pk /opt | awk 'NR==2{print $4}')" -ge ${requiredKiB}; mktemp -d /opt/.fv-bootstrap.XXXXXXXXXX`,
+    ),
     30_000,
   );
   if (!/^\/opt\/\.fv-bootstrap\.[a-zA-Z0-9]{10}$/.test(temporary))
@@ -194,12 +289,46 @@ try {
   try {
     for (const name of hashes.keys()) {
       step = `upload verified ${name}`;
+      if (cached && name !== "runtime.json") {
+        await ssh(
+          "fv",
+          elevated(
+            `cp --reflink=auto -- ${cache}/${name} ${temporary}/${name}`,
+          ),
+          1_800_000,
+        );
+      } else {
+        await ssh(
+          "fv",
+          elevated(`umask 077; cat > ${temporary}/${name}`),
+          1_800_000,
+          bytes.get(name) ?? createReadStream(paths.get(name)!),
+          name === "source.tar" || name === "runtime.tar",
+        );
+      }
+    }
+    if (staging) {
+      step = "verify and atomically publish the private runtime cache";
       await ssh(
         "fv",
-        elevated(`umask 077; cat > ${temporary}/${name}`),
+        elevated(
+          [
+            preflight,
+            "umask 077",
+            "test ! -L /opt/.fv-release.install.lock",
+            "exec 8>/opt/.fv-release.install.lock",
+            "flock -x 8",
+            `cd ${temporary}`,
+            "chmod 0700 fv",
+            verifyUpload,
+            `test ! -L ${cache}; if test ! -e ${cache}; then mv -T ${temporary} ${cache}; fi`,
+          ].join("\n"),
+        ),
         1_800_000,
-        bytes.get(name) ?? createReadStream(paths.get(name)!),
       );
+      await verifyCache();
+      receipt();
+      return;
     }
     step = "verify the transfer and install the signed runtime";
     const checks = Array.from(
@@ -235,7 +364,8 @@ try {
   console.log(
     `Verified Linux ${arch} runtime ${metadata.revision} available for protected promotion.`,
   );
-} catch {
+}
+main().catch(() => {
   console.error(`Remote bootstrap failed while attempting to ${step}.`);
   process.exitCode = 1;
-}
+});

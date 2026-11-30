@@ -62,6 +62,13 @@ enum Cmd {
         architecture: String,
     },
     #[command(hide = true)]
+    BundleVerifyUpload {
+        directory: PathBuf,
+        signers: PathBuf,
+        architecture: String,
+        revision: String,
+    },
+    #[command(hide = true)]
     BundleCheck {
         generation: PathBuf,
         architecture: String,
@@ -146,6 +153,20 @@ fn execute() -> Result<()> {
             arch,
         );
     }
+    if let Cmd::BundleVerifyUpload {
+        directory,
+        signers,
+        architecture,
+        revision,
+    } = &a.command
+    {
+        return fv_ops::workstation::verify_staged(
+            &directory.canonicalize()?,
+            &signers.canonicalize()?,
+            fv_config::Architecture::from_machine(architecture)?,
+            revision,
+        );
+    }
     if let Cmd::BundleCheck {
         generation,
         architecture,
@@ -210,7 +231,9 @@ fn execute() -> Result<()> {
             "host-install" => fv_ops::local_edge::host_install(&root, &c)?,
             _ => fv_ops::local_edge::down(&root, &c)?,
         },
-        Cmd::BundleExtract { .. } | Cmd::BundleCheck { .. } => unreachable!(),
+        Cmd::BundleExtract { .. } | Cmd::BundleVerifyUpload { .. } | Cmd::BundleCheck { .. } => {
+            unreachable!()
+        }
         Cmd::Validate => {}
         Cmd::CandidateAudit => unreachable!("candidate audit uses a provider-only manifest"),
         Cmd::Init => {

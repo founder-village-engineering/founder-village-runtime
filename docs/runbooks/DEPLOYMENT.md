@@ -32,6 +32,14 @@ npm run release:verify-bundle -- --arch amd64 --bundle "$release_dir" --allowed-
 
 The full build-source archive stays with the workstation evidence. Populate `releaseDirectory` and `allowedSigners` in the private bootstrap settings. The VM independently checks the signer, artifact hashes, architecture and image identities. Its root-owned trust file is `/etc/fv/release.allowed_signers`. A replacement signer requires a separately authorized change to the host trust file. Protect the operator SSH key separately from the signing key. [Provisioning](PROVISIONING.md)
 
+## Privately stage the signed runtime on Hetzner
+
+Run `npm run production:bootstrap -- stage-runtime` on the production workstation when the bound VM is accessible by direct SSH. This command audits the dedicated Hetzner project, enrolls its console-verified host key, and selects the signed Linux release for the audited hardware. The guest must accept the enrolled `fv` operator with passwordless sudo, or the authorized first-login key supplied through `FV_INITIAL_ROOT_SSH_KEY`. Initial root enrollment uses the same pinned guest, verifies a fresh operator login and preserves existing authorized operator keys. [Guest SSH enrollment](PROVISIONING.md#2-install-the-signed-release-over-pinned-ssh)
+
+The signed manifest, native CLI, source archive, runtime archive, image archive and SBOM are staged under a root-only revision directory in `/opt`. The host uses its own OpenSSH and checksum tools to verify the signer, manifest and CLI before running the signed Rust verifier against every deployable artifact. An existing installation must match the enrolled project owner and signer. A fresh pinned SSH session re-verifies the completed cache. The workstation records the verified revision and manifest digest in `FV_PRODUCTION_HOME/runtime-staging.json`.
+
+The staging receipt establishes private VM delivery. Staging operates without an application identity policy and leaves routing and services under the normal activation workflow. A repeat verifies the existing cache. After identity enrollment, `npm run production:bootstrap -- apply-runtime` re-verifies the matching cache and reuses it for installation, then performs backup, restore, promotion and public ingress checks. Sealed hosts continue to receive updates through the verified Tunnel in `apply-runtime`.
+
 ## Stage and promote
 
 From the Mac run the bootstrap against the console-pinned address for first install or the verified Access SSH hostname for updates.

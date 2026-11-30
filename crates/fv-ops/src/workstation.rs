@@ -330,6 +330,21 @@ impl Manifest {
         ensure!(expected.is_empty(), "missing installed release member");
         Ok(())
     }
+    fn verify_upload(&self, bundle: &Path) -> Result<()> {
+        for (name, checksum) in [
+            ("fv", &self.binary_sha256),
+            ("source.tar", &self.source_sha256),
+            ("image.tar", &self.image_archive_sha256),
+            ("sbom.cdx.json", &self.sbom_sha256),
+            ("runtime.tar", &self.runtime_archive_sha256),
+        ] {
+            ensure!(
+                sha(&bundle.join(name))? == *checksum,
+                "uploaded release artifact digest mismatch"
+            );
+        }
+        Ok(())
+    }
     pub fn verify_archive(&self, generation: &Path) -> Result<()> {
         ensure!(
             sha(&generation.join(".bundle/image.tar"))? == self.image_archive_sha256,
@@ -495,6 +510,20 @@ fn unpack(archive: &Path, dest: &Path, entries: &[Member]) -> Result<()> {
     )?;
     Manifest::verify_tree(entries, dest)
 }
+pub fn verify_staged(
+    bundle: &Path,
+    signers: &Path,
+    arch: Architecture,
+    revision: &str,
+) -> Result<()> {
+    let m = Manifest::read(bundle, signers, arch)?;
+    ensure!(
+        m.source_kind == "git-commit" && m.revision == revision,
+        "staged runtime does not match requested commit"
+    );
+    m.verify_upload(bundle)?;
+    verify_elf(&bundle.join("fv"), arch)
+}
 pub fn extract(bundle: &Path, dest: &Path, arch: Architecture) -> Result<()> {
     extract_with_pin(bundle, dest, arch, Path::new(SIGNERS))
 }
@@ -504,18 +533,7 @@ fn extract_with_pin(bundle: &Path, dest: &Path, arch: Architecture, signers: &Pa
         dest.is_dir() && fs::read_dir(dest)?.next().is_none(),
         "empty staging directory required"
     );
-    for (name, checksum) in [
-        ("fv", &m.binary_sha256),
-        ("source.tar", &m.source_sha256),
-        ("image.tar", &m.image_archive_sha256),
-        ("sbom.cdx.json", &m.sbom_sha256),
-        ("runtime.tar", &m.runtime_archive_sha256),
-    ] {
-        ensure!(
-            sha(&bundle.join(name))? == *checksum,
-            "uploaded release artifact digest mismatch"
-        );
-    }
+    m.verify_upload(bundle)?;
     unpack(&bundle.join("source.tar"), dest, &m.files)?;
     unpack(&bundle.join("runtime.tar"), dest, &m.runtime_files)?;
     verify_elf(&bundle.join("fv"), arch)?;
@@ -741,6 +759,9 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let f = Fixture::new();
         let dest = f.dest("extracted");
+        let revision = f.json["revision"].as_str().unwrap();
+        verify_staged(&f.bundle, &f.pin, Architecture::Amd64, revision).unwrap();
+        assert!(verify_staged(&f.bundle, &f.pin, Architecture::Amd64, &"f".repeat(40)).is_err());
         let original_inode = f.bundle.join("image.tar").metadata().unwrap().ino();
         extract_with_pin(&f.bundle, &dest, Architecture::Amd64, &f.pin).unwrap();
         f.read().unwrap().verify_source(&dest).unwrap();
@@ -769,6 +790,7 @@ mod tests {
             let file = f.bundle.join(path);
             let original = fs::read(&file).unwrap();
             fs::write(&file, b"modified").unwrap();
+            assert!(verify_staged(&f.bundle, &f.pin, Architecture::Amd64, revision).is_err());
             assert!(
                 extract_with_pin(&f.bundle, &f.dest("empty"), Architecture::Amd64, &f.pin).is_err()
             );

@@ -42,6 +42,9 @@ test("bootstrap authenticates independent signer and console pins before sending
       "for arg do command=$arg; done",
       'printf "%s\\n" "$*" >> "$SYNTHETIC_ROOT/calls"',
       'case "$command" in',
+      '*"echo staged"*) if test -f "$SYNTHETIC_ROOT/cached"; then echo staged; else echo absent; fi;;',
+      '*"bundle-verify-upload"*"mv -T "*) touch "$SYNTHETIC_ROOT/cached";;',
+      '*"bundle-verify-upload"*) test ! -f "$SYNTHETIC_ROOT/refuse-cache"; shasum -a 256 "$SYNTHETIC_ROOT/bundle/source-manifest.json" | cut -d" " -f1;;',
       "*mktemp*) echo /opt/.fv-bootstrap.ABCDEFGHIJ;;",
       "*'cat > /opt/.fv-bootstrap.'*) name=$(printf '%s' \"$command\" | sed -E 's@.*ABCDEFGHIJ/([A-Za-z0-9.-]+).*@\\1@'); cat > \"$SYNTHETIC_ROOT/received/$name\";;",
       "*) cat >/dev/null;;",
@@ -105,6 +108,8 @@ test("bootstrap authenticates independent signer and console pins before sending
     distribution: "workstation",
     architecture: "amd64",
     revision: "a".repeat(40),
+    sourceKind: "git-commit",
+    checkoutRevision: "a".repeat(40),
     sourceSha256: hash(artifacts["source.tar"]!),
     binarySha256: hash(elf),
     imageArchiveSha256: hash(artifacts["image.tar"]!),
@@ -129,7 +134,9 @@ test("bootstrap authenticates independent signer and console pins before sending
     releaseDirectory: bundle,
   };
   const config = join(root, "bootstrap.json");
-  async function invoke(overrides: Partial<typeof options> = {}) {
+  async function invoke(
+    overrides: Partial<typeof options> & { stageRevision?: string } = {},
+  ) {
     await writeFile(config, JSON.stringify({ ...options, ...overrides }), {
       mode: 0o600,
     });
@@ -182,4 +189,50 @@ test("bootstrap authenticates independent signer and console pins before sending
     JSON.stringify({ ...release, architecture: "arm64" }),
   );
   await refused(() => invoke());
+  await writeFile(manifest, JSON.stringify(release));
+  const production = JSON.parse(await readFile(project, "utf8"));
+  production.environment = "production";
+  await writeFile(project, JSON.stringify(production));
+  await writeFile(join(root, "calls"), "");
+  await rm(join(root, "received/runtime.json"));
+  const staged = { stageRevision: release.revision };
+  const result = JSON.parse((await invoke(staged)).stdout);
+  assert.deepEqual(result, {
+    revision: release.revision,
+    architecture: "amd64",
+    manifestSha256: hash(await readFile(manifest)),
+  });
+  await assert.rejects(readFile(join(root, "received/runtime.json")));
+  const initial = await readFile(join(root, "calls"), "utf8");
+  assert(initial.includes("mv -T") && initial.includes("flock -x"));
+  assert(!/host apply|systemctl|release stage|runtime\.json/.test(initial));
+  assert(
+    initial.indexOf("sha256sum --check --status") <
+      initial.indexOf("./fv bundle-verify-upload"),
+  );
+  assert(
+    initial.indexOf("ssh-keygen -Y verify") <
+      initial.indexOf("./fv bundle-verify-upload"),
+  );
+  await writeFile(join(root, "calls"), "");
+  await invoke(staged);
+  const repeated = await readFile(join(root, "calls"), "utf8");
+  assert(
+    repeated.includes("bundle-verify-upload") &&
+      !repeated.includes("cat > /opt/"),
+  );
+  await writeFile(
+    join(root, "refuse-cache"),
+    "reject fresh guest verification",
+  );
+  await assert.rejects(invoke(staged));
+  await rm(join(root, "refuse-cache"));
+  await writeFile(join(root, "calls"), "");
+  await invoke();
+  const installed = await readFile(join(root, "calls"), "utf8");
+  assert(
+    installed.includes("cp --reflink=auto") &&
+      installed.includes("/runtime.json"),
+  );
+  assert(!installed.includes("cat > /opt/.fv-bootstrap.ABCDEFGHIJ/image.tar"));
 });

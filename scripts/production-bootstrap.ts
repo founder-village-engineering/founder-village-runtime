@@ -284,13 +284,14 @@ async function main() {
       "init",
       "ssh-pin",
       "bundle-runtime",
+      "stage-runtime",
       "prepare",
       "apply",
       "apply-runtime",
     ].includes(action)
   )
     throw new BootstrapError(
-      "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|bundle-runtime|prepare|apply|apply-runtime",
+      "Usage: npm run production:bootstrap -- preflight|init|ssh-pin|bundle-runtime|stage-runtime|prepare|apply|apply-runtime",
     );
   const vault = await openProductionVault();
   const stored = vault && (await vault.read()).values;
@@ -344,29 +345,106 @@ async function main() {
     console.log("Production workstation identities ready.");
     if (action === "init") return;
     await privateDirectory(join(home, "releases"));
-    if (action === "bundle-runtime") {
-      const candidate = await enrolledCandidate(root);
-      if (!candidate)
-        throw new BootstrapError(
-          "A pinned production candidate is required to select the release architecture.",
+    if (action === "bundle-runtime" || action === "stage-runtime") {
+      await withWork(async (work) => {
+        const server =
+          action === "stage-runtime"
+            ? await bindVm(root, home, work)
+            : undefined;
+        const candidate = server ?? (await enrolledCandidate(root));
+        if (!candidate)
+          throw new BootstrapError(
+            "A pinned production candidate is required to select the release architecture.",
+          );
+        const target = await releaseTarget(
+          home,
+          candidate.provider.architecture,
         );
-      const target = await releaseTarget(home, candidate.provider.architecture);
-      await stage(
-        "Signed workstation release build or verification failed.",
-        () =>
-          buildRuntimeBundle({
-            ...target,
-            signer: keys.signer,
-            signers: keys.signers,
+        await stage(
+          "Signed workstation release build or verification failed.",
+          () =>
+            buildRuntimeBundle({
+              ...target,
+              signer: keys.signer,
+              signers: keys.signers,
+            }),
+        );
+        console.log(
+          "Verified workstation release " +
+            target.revision +
+            " for Linux " +
+            target.architecture +
+            ".",
+        );
+        if (!server) return;
+        const initialIdentity = await credential("FV_INITIAL_ROOT_SSH_KEY");
+        const initialKey = join(work, "enroll-key");
+        if (initialIdentity) await publish(initialKey, initialIdentity + "\n");
+        const settings = join(work, "stage-bootstrap.json");
+        const candidateFile = join(work, "stage-target.json");
+        await publish(
+          candidateFile,
+          json({
+            project: server.project,
+            environment: "production",
+            provider: server.provider,
           }),
-      );
-      console.log(
-        "Verified workstation release " +
-          target.revision +
-          " for Linux " +
-          target.architecture +
-          ".",
-      );
+        );
+        await publish(
+          settings,
+          json({
+            host: server.provider.existing_server.ipv4,
+            knownHosts: join(home, "bootstrap-known_hosts"),
+            identityFile: keys.operator,
+            allowedSigners: keys.signers,
+            releaseDirectory: target.releaseDir,
+            config: candidateFile,
+            stageRevision: target.revision,
+            ...(initialIdentity
+              ? {
+                  initialRootPublicKey: keys.operator + ".pub",
+                  initialRootIdentityFile: initialKey,
+                }
+              : {}),
+          }),
+        );
+        const receipt = await stage(
+          "Private runtime staging or pinned SSH read-back failed.",
+          async () => {
+            const output = await run(
+              process.execPath,
+              ["--import", "tsx", "scripts/remote-bootstrap.ts", settings],
+              {},
+              undefined,
+              7200_000,
+            );
+            return z
+              .object({
+                revision: z.literal(target.revision),
+                architecture: z.literal(target.architecture),
+                manifestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+              })
+              .strict()
+              .parse(JSON.parse(output));
+          },
+        );
+        await publish(
+          join(home, "runtime-staging.json"),
+          json({
+            ...receipt,
+            serverId: server.provider.existing_server.id,
+            verifiedAt: new Date().toISOString(),
+          }),
+          true,
+        );
+        console.log(
+          "Verified privately staged Linux " +
+            target.architecture +
+            " release " +
+            target.revision +
+            " through pinned SSH.",
+        );
+      });
       return;
     }
     const prepareGeneration = (issue: boolean) =>
