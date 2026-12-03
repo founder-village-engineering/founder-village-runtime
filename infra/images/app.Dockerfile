@@ -29,7 +29,7 @@ RUN mkdir /tools /release \
 FROM scratch AS host-tools-export
 COPY --from=host-tools /release/ /
 
-FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:838b58dceeba88a5dc8b088bca1a2e1e8e26ebe88d5e23a87137de09cc910e61
+FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:92f18a7d6956f570a5ebe603c65a7d44ed936f25bed1e392456fbeb74a5ab53a
 ARG FV_REVISION=local
 LABEL org.opencontainers.image.revision=${FV_REVISION}
 ENV NODE_ENV=production
