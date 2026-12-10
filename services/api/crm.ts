@@ -323,6 +323,23 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
   route("PATCH", "/people/:id", async (ctx, req) => {
     const { id } = idParam.parse(req.params);
     const input = personFields.partial().strict().parse(req.body);
+    if (input.facialId !== undefined) {
+      const current = found(
+        (
+          await ctx.c.query(
+            `SELECT facial_id, admission_status IS NOT NULL OR door_confirmed_at IS NOT NULL AS managed
+             FROM app.presence_people WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+            [tenantId, id],
+          )
+        ).rows[0],
+      );
+      if (
+        current.managed &&
+        current.facial_id !== null &&
+        current.facial_id !== input.facialId
+      )
+        denied(409);
+    }
     const columns = {
       name: "name",
       kind: "kind",

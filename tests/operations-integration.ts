@@ -300,10 +300,12 @@ export async function exerciseOperations(
     );
     await call("POST", crm + "/face-clocks/" + faceClock + "/retry", 409);
     assert.equal(
-      (await migration.query(
-        "SELECT left(entrada1::text,5) AS entrada FROM app.banco_entries WHERE tenant_id=$1 AND person_slug=$2 AND entry_date=$3",
-        [tenantId, retrySlug, historyDate],
-      )).rows[0].entrada,
+      (
+        await migration.query(
+          "SELECT left(entrada1::text,5) AS entrada FROM app.banco_entries WHERE tenant_id=$1 AND person_slug=$2 AND entry_date=$3",
+          [tenantId, retrySlug, historyDate],
+        )
+      ).rows[0].entrada,
       "10:00",
     );
     const { person: guest } = await call("POST", crm + "/people", 201, {
@@ -459,6 +461,30 @@ export async function exerciseOperations(
     );
     await call("GET", review.url, 404);
     assert(images.has("/test-selfies/synthetic-review"));
+    await migration.query(
+      `UPDATE app.presence_people SET active=true,admission_status='access_active',
+       facial_id='synthetic-enrolled-face',door_confirmed_at=now()
+       WHERE tenant_id=$1 AND id=$2`,
+      [tenantId, admit.id],
+    );
+    await call("PATCH", crm + "/people/" + admit.id, 409, { facialId: null });
+    await call("POST", crm + `/memberships/${admit.id}/expire`, 200, {});
+    assert.deepEqual(
+      (
+        await migration.query(
+          `SELECT change,status,facial_id FROM app.presence_door_access_jobs
+           WHERE tenant_id=$1 AND person_id=$2`,
+          [tenantId, admit.id],
+        )
+      ).rows,
+      [
+        {
+          change: "removed",
+          status: "pending",
+          facial_id: "synthetic-enrolled-face",
+        },
+      ],
+    );
     const staged = await call("POST", atlas + "/imports", 200, {
       fileName: "synthetic-atlas.json",
       payload: JSON.stringify({
@@ -639,6 +665,7 @@ export async function exerciseOperations(
       }
       for (const table of [
         "presence_events",
+        "presence_door_access_jobs",
         "presence_onboarding_invites",
         "presence_registered_guests",
         "presence_person_photos",
