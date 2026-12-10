@@ -73,6 +73,7 @@ type Check = {
   revision: string;
   status: string;
   provider_session_id: string | null;
+  provider_session_url: string | null;
   verified_at: Date | null;
   last_checked_at: Date | null;
 };
@@ -86,6 +87,20 @@ function publicCheck(check?: Check) {
   };
 }
 
+function resumeCheck(check?: Check) {
+  if (
+    !check?.provider_session_id ||
+    ["declined", "expired"].includes(check.status)
+  )
+    return;
+  return {
+    ...publicCheck(check),
+    ...(check.provider_session_url && check.status !== "verified"
+      ? { url: check.provider_session_url }
+      : {}),
+  };
+}
+
 async function loadCheck(client: pg.PoolClient) {
   const access = await platformAccess(client);
   if (!access?.allowed) denied(403);
@@ -93,7 +108,8 @@ async function loadCheck(client: pg.PoolClient) {
   const {
     rows: [check],
   } = await client.query<Check>(
-    `SELECT id,xmin::text AS revision,status,provider_session_id,verified_at,last_checked_at FROM app.member_kyc_checks
+    `SELECT id,xmin::text AS revision,status,provider_session_id,provider_session_url,verified_at,last_checked_at
+     FROM app.member_kyc_checks
      WHERE tenant_id=$1 AND member_id=$2 ORDER BY required_at DESC,id DESC LIMIT 1`,
     [communityId, memberId],
   );
@@ -108,6 +124,10 @@ export async function memberKyc(
   const { memberId, check } = await memberContext(db, actor, loadCheck);
   if (operation === "read" || check?.status === "verified")
     return publicCheck(check);
+  if (operation === "start") {
+    const resumable = resumeCheck(check);
+    if (resumable) return resumable;
+  }
 
   const persist = (
     run: (client: pg.PoolClient) => Promise<ReturnType<typeof publicCheck>>,
@@ -124,8 +144,11 @@ export async function memberKyc(
         latest.check?.id !== check?.id ||
         latest.check?.revision !== check?.revision
       ) {
-        if (operation === "start" && latest.check?.status !== "verified")
-          denied(409);
+        if (operation === "start" && latest.check?.status !== "verified") {
+          const resumable = resumeCheck(latest.check);
+          if (!resumable) denied(409);
+          return resumable;
+        }
         return publicCheck(latest.check);
       }
       return run(client);
@@ -167,9 +190,10 @@ export async function memberKyc(
   return persist(async (client) => {
     await client.query(
       `INSERT INTO app.member_kyc_checks(id,tenant_id,member_id,provider,status,provider_session_id,
-        provider_workflow_id,required_at,started_at,last_checked_at)
-     VALUES($1,$2,$3,'didit',$4,$5,$6,now(),now(),now())
+        provider_workflow_id,provider_session_url,required_at,started_at,last_checked_at)
+     VALUES($1,$2,$3,'didit',$4,$5,$6,$7,now(),now(),now())
      ON CONFLICT(id) DO UPDATE SET status=excluded.status,provider_session_id=excluded.provider_session_id,
+        provider_session_url=excluded.provider_session_url,
         provider_workflow_id=excluded.provider_workflow_id,started_at=coalesce(app.member_kyc_checks.started_at,now()),
         last_checked_at=now(),updated_at=now()`,
       [
@@ -179,6 +203,7 @@ export async function memberKyc(
         status,
         session.session_id,
         workflowId,
+        session.url,
       ],
     );
     await client.query("SELECT app.sync_member_platform_kyc($1)", [

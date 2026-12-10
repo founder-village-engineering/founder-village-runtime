@@ -102,7 +102,7 @@ export async function exercisePlatformRoutes(
     if (url.pathname === "/v3/session/") {
       ++kycStarts;
       return Response.json({
-        session_id: sessionId,
+        session_id: kycStarts === 1 ? sessionId : `${sessionId}-replacement`,
         status: "Not Started",
         url: "https://verify.didit.me/synthetic",
       });
@@ -271,10 +271,15 @@ export async function exercisePlatformRoutes(
     );
     await request(adminToken, "admin/metrics", 200);
     assert.equal((await request(memberToken, "kyc", 200)).status, "required");
+    const started = await request(memberToken, "kyc", 200, {});
+    assert.equal(started.status, "not_started");
+    const resumed = await request(memberToken, "kyc", 200, {});
     assert.equal(
-      (await request(memberToken, "kyc", 200, {})).status,
-      "not_started",
+      kycStarts,
+      1,
+      "retry must not replace the original provider session",
     );
+    assert.equal(resumed.url, started.url);
     assert.equal(
       (await request(memberToken, "kyc", 200)).status,
       "not_started",
