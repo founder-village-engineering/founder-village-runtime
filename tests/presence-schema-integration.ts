@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { transaction } from "../packages/database/index.ts";
 import { migrate } from "../packages/database/migrate.ts";
+import { exercisePresenceRoutes } from "./presence-routes-integration.ts";
 
 const adminReadable = [
   "presence_people",
@@ -43,6 +44,29 @@ const presenceTables = [
   ...admissionAdminReadable,
   ...admissionMigratorOnly,
 ];
+const routeRead = [
+  ...migratorOnly,
+  ...admissionMigratorOnly.filter(
+    (table) => table !== "presence_member_credentials",
+  ),
+];
+const routeWrite = [
+  ...routeRead,
+  "presence_people",
+  "presence_person_emails",
+  "presence_person_facial_ids",
+  "presence_events",
+  "presence_registered_guests",
+  "presence_haus_access_events",
+  "presence_door_sync_exceptions",
+  "presence_door_access_jobs",
+  "presence_admission_audits",
+  "presence_admission_exceptions",
+  "presence_luma_grants",
+  "presence_luma_revokes",
+  "presence_face_clock_ins",
+  "presence_person_photos",
+];
 const workerReadable = [
   "presence_people",
   "presence_events",
@@ -80,6 +104,11 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
       (row) => row.name === "founder-village-app/009_presence_admission.sql",
     ),
   );
+  assert(
+    original.rows.some(
+      (row) => row.name === "founder-village-app/012_presence_routes.sql",
+    ),
+  );
   await migrate(migration, "app", "founder-village-app");
   assert.deepEqual((await history()).rows, original.rows);
 
@@ -108,7 +137,9 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
     const canRead =
       role.endsWith("_migrator") ||
       (role.endsWith("_api") &&
-        [...adminReadable, ...admissionAdminReadable].includes(relation)) ||
+        [...adminReadable, ...admissionAdminReadable, ...routeRead].includes(
+          relation,
+        )) ||
       (role.endsWith("_worker") && workerReadable.includes(relation));
     assert.equal(reads, canRead, `${role}: ${relation}`);
     assert.equal(reads_columns, canRead, `${role}: ${relation}`);
@@ -126,7 +157,8 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
     assert.equal(
       writes,
       role.endsWith("_migrator") ||
-        (role.endsWith("_api") && apiWritable.includes(relation)) ||
+        (role.endsWith("_api") &&
+          (routeWrite.includes(relation) || apiWritable.includes(relation))) ||
         (role.endsWith("_worker") && workerInsertable.includes(relation)),
       `${role}: ${relation}`,
     );
@@ -337,9 +369,14 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
           .rowCount,
         1,
       );
-      await assert.rejects(
-        c.query("SELECT * FROM app.presence_door_sync_nonces"),
-        { code: "42501" },
+      assert.equal(
+        (await c.query("SELECT * FROM app.presence_door_sync_nonces")).rowCount,
+        0,
+      );
+      assert.equal(
+        (await c.query("SELECT * FROM app.presence_door_sync_receipts"))
+          .rowCount,
+        0,
       );
     });
     await asActor(adminActor, otherTenant, async (c) => {
@@ -396,12 +433,24 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
       { code: "23514" },
     );
     for (const relation of admissionMigratorOnly) {
-      await assert.rejects(
-        asActor(adminActor, tenantId, (c) =>
-          c.query(`SELECT * FROM app.${relation}`),
-        ),
-        { code: "42501" },
-      );
+      if (routeRead.includes(relation)) {
+        assert.equal(
+          (
+            await asActor(adminActor, tenantId, (c) =>
+              c.query(`SELECT * FROM app.${relation}`),
+            )
+          ).rowCount,
+          0,
+          relation,
+        );
+      } else {
+        await assert.rejects(
+          asActor(adminActor, tenantId, (c) =>
+            c.query(`SELECT * FROM app.${relation}`),
+          ),
+          { code: "42501" },
+        );
+      }
     }
     await assert.rejects(
       asActor(adminActor, tenantId, (c) =>
@@ -464,4 +513,5 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
       ]);
     });
   }
+  await exercisePresenceRoutes(api, migration);
 }

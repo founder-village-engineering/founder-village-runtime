@@ -25,6 +25,7 @@ import { unversionedPublicApiContract } from "../../packages/contracts/api-versi
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { server } from "../../packages/observability/index.ts";
 import { installFrontendCors } from "./cors.ts";
+import { registerPresenceRoutes } from "./presence/routes.ts";
 import { registerTeamRoutes } from "./team/routes.ts";
 import { applicationId as teamApplicationId } from "../../packages/frontend-contracts/founder-village-team/index.ts";
 import { registerFoodDeliveryRoutes } from "./food-deliveries.ts";
@@ -51,6 +52,7 @@ export async function api(databases: Record<string, pg.Pool> | pg.Pool) {
   const app = await server("api");
   installFrontendCors(app);
   const primaryDb = all[primaryApplicationId];
+  if (primaryDb) registerPresenceRoutes(app, primaryDb);
   const payments = primaryDb ? new MemberPayments(primaryDb) : undefined;
   if (payments) {
     registerMemberWebhook(app, payments);

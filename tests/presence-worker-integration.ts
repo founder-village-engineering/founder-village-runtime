@@ -163,10 +163,19 @@ export async function exercisePresenceWorker(
       ).rowCount,
       0,
     );
-    assert.equal(
-      await runLumaGrant(worker, "fixture", { nomadic: "fixture-tier" }),
-      true,
+    const grant = () =>
+      runLumaGrant(worker, "fixture", { nomadic: "fixture-tier" });
+    await migration.query(
+      `INSERT INTO app.presence_luma_revokes(id,tenant_id,person_id,status,attempts,updated_at,next_attempt_at)
+       VALUES (gen_random_uuid(),$1,$2,'pending',1,now(),now()+interval '2 minutes')`,
+      [communityId, valid],
     );
+    assert.equal(await grant(), false);
+    await migration.query(
+      "UPDATE app.presence_luma_revokes SET next_attempt_at=NULL WHERE tenant_id=$1 AND person_id=$2",
+      [communityId, valid],
+    );
+    assert.equal(await grant(), true);
     assert.equal(
       await runLumaGrant(worker, "fixture", { nomadic: "fixture-tier" }),
       false,
@@ -205,7 +214,21 @@ export async function exercisePresenceWorker(
       "UPDATE app.presence_people SET membership_ends_at=NULL WHERE id=$1",
       [tomorrow],
     );
+    await migration.query(
+      `INSERT INTO app.presence_door_access_jobs(id,tenant_id,person_id,change,status,facial_id,updated_at)
+       VALUES (gen_random_uuid(),$1,$2,'restored','pending','4',$3)`,
+      [communityId, expired, renewedCutoff],
+    );
     assert.equal(await runPresenceNightly(worker, renewedCutoff), true);
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT change,facial_id FROM app.presence_door_access_jobs WHERE tenant_id=$1 AND person_id=$2 AND status='pending'",
+          [communityId, expired],
+        )
+      ).rows,
+      [{ change: "removed", facial_id: "4" }],
+    );
     assert.equal(await runLumaRevoke(worker, "fixture"), true);
     assert.equal(await runLumaRevoke(worker, "fixture"), false);
     assert.equal(revokeRequests, 2);

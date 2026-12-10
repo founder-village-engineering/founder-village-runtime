@@ -5,6 +5,12 @@ import {
   registeredOrigin,
 } from "../../packages/frontends/index.ts";
 
+declare module "fastify" {
+  interface FastifyContextConfig {
+    presenceSameOrigin?: boolean;
+  }
+}
+
 const methods = new Set(["GET", "POST", "OPTIONS"]);
 const operationsMethods = new Set([...methods, "PATCH", "PUT", "DELETE"]);
 const bountiesMethods = new Set([...methods, "DELETE"]);
@@ -44,6 +50,7 @@ function apply(
 
 export function installFrontendCors(app: FastifyInstance): void {
   app.addHook("onRequest", async (request, reply) => {
+    if (request.routeOptions.config?.presenceSameOrigin) return;
     const origin = request.headers.origin;
     if (!origin) return;
     if (request.method === "OPTIONS") {
