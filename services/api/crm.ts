@@ -437,7 +437,7 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
     if (!["failed_auth", "failed_request"].includes(current.status))
       denied(409);
     await ctx.c.query(
-      "UPDATE app.presence_face_clock_ins SET status='pending',last_error=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+      "UPDATE app.presence_face_clock_ins SET status='pending',attempts=0,hub_status=NULL,last_error=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",
       [tenantId, id],
     );
     await crmAudit(

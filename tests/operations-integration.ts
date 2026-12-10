@@ -33,6 +33,7 @@ export async function exerciseOperations(
   );
   Object.assign(process.env, settings);
   const personIds: string[] = [];
+  const faceClock = randomUUID();
   try {
     await transaction(migration, async (c) => {
       await c.query(
@@ -179,6 +180,22 @@ export async function exerciseOperations(
       also_delete_guest: false,
     });
     assert.equal((await call("GET", historyUrl, 200)).event_total, 0);
+    await migration.query(
+      `INSERT INTO app.presence_face_clock_ins
+       (id,tenant_id,event_uid,person_id,facial_id,slug,sp_day,clock_hhmm,status,attempts,hub_status,last_error,created_at,updated_at)
+       VALUES ($1,$2,$1::uuid::text,$3,'synthetic-face',$4,$5,'10:00','failed_request',5,422,'hub_422',now(),now())`,
+      [faceClock, tenantId, person.id, slug, historyDate],
+    );
+    await call("POST", crm + "/face-clocks/" + faceClock + "/retry", 200);
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT status,attempts,hub_status,last_error FROM app.presence_face_clock_ins WHERE id=$1",
+          [faceClock],
+        )
+      ).rows[0],
+      { status: "pending", attempts: 0, hub_status: null, last_error: null },
+    );
     const { person: guest } = await call("POST", crm + "/people", 201, {
       name: "Synthetic guest",
       kind: "guest",
@@ -378,6 +395,7 @@ export async function exerciseOperations(
         "visit_update",
         "person_delete",
         "visit_delete",
+        "face_clock_retry",
       ].map((action) => [action, ownerActor]),
     );
   } finally {
@@ -385,6 +403,10 @@ export async function exerciseOperations(
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     await transaction(migration, async (c) => {
+      await c.query(
+        "DELETE FROM app.presence_face_clock_ins WHERE tenant_id=$1 AND id=$2",
+        [tenantId, faceClock],
+      );
       for (const table of [
         "presence_atlas_audits",
         "presence_atlas_import_intros",
