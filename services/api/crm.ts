@@ -18,6 +18,7 @@ import {
 import { registerAdmissionRoutes } from "./crm-admission.ts";
 import { registerCrmPhotos } from "./crm-photos.ts";
 import { retryBancoFaceClock } from "./banco.ts";
+import { lockPresenceWrites } from "./presence/store.ts";
 
 export const crmBase = adminBase + "/crm";
 const kind = z.enum(["member", "staff", "guest", "unknown"]);
@@ -405,8 +406,9 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
     const { id } = idParam.parse(req.params);
     const { targetId } = z.object({ targetId: z.uuid() }).parse(req.body);
     if (id === targetId) denied(400);
+    await lockPresenceWrites(ctx.c);
     const { rows } = await ctx.c.query(
-      "SELECT id,kind,active,member_id FROM app.presence_people WHERE tenant_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
+      "SELECT id,kind,active,member_id,facial_id FROM app.presence_people WHERE tenant_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
       [tenantId, [id, targetId]],
     );
     const source = found(rows.find((row) => row.id === id));
@@ -423,11 +425,6 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       "UPDATE app.presence_events SET person_id=$3 WHERE tenant_id=$1 AND person_id=$2",
       [tenantId, id, targetId],
     );
-    await ctx.c.query(
-      "UPDATE app.presence_people SET active=false,facial_id=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",
-      [tenantId, id],
-    );
-    await crmAudit(ctx, "person_link", id, ["personId", "active", "facialId"]);
     for (const relation of [
       "presence_person_emails",
       "presence_person_facial_ids",
@@ -437,6 +434,19 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
         [tenantId, id, targetId],
       );
     }
+    if (source.facial_id !== null && source.facial_id !== target.facial_id)
+      await ctx.c.query(
+        `INSERT INTO app.presence_person_facial_ids(id,tenant_id,person_id,facial_id)
+        SELECT gen_random_uuid(),$1,$2,$3
+        WHERE NOT EXISTS (SELECT 1 FROM app.presence_person_facial_ids
+          WHERE tenant_id=$1 AND person_id=$2 AND facial_id=$3)`,
+        [tenantId, targetId, source.facial_id],
+      );
+    await ctx.c.query(
+      "UPDATE app.presence_people SET active=false,facial_id=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+      [tenantId, id],
+    );
+    await crmAudit(ctx, "person_link", id, ["personId", "active", "facialId"]);
     return { person: await directoryPerson(ctx.c, targetId) };
   });
   route("GET", "/guests", async ({ c }, req) => {

@@ -7,6 +7,7 @@ import { hash, localToken, oidcActor } from "../packages/auth/index.ts";
 import { secret, transaction } from "../packages/database/index.ts";
 import { applicationId } from "../packages/frontend-contracts/founder-village-app/index.ts";
 import { adminBase, tenantId } from "../services/api/operations.ts";
+import { registerHouse } from "../services/api/presence/house.ts";
 import { registerOnboarding } from "../services/api/presence/onboarding.ts";
 
 export async function exerciseOperations(
@@ -64,8 +65,13 @@ export async function exerciseOperations(
     Object.keys(settings).map((key) => [key, process.env[key]]),
   );
   Object.assign(process.env, settings);
-  const onboarding = Fastify();
-  registerOnboarding(onboarding, api, {
+  const presence = Fastify();
+  const houseKey = randomUUID();
+  registerHouse(presence, api, {
+    origin: settings.PRESENCE_ONBOARDING_ORIGIN,
+    key: houseKey,
+  });
+  registerOnboarding(presence, api, {
     origin: settings.PRESENCE_ONBOARDING_ORIGIN,
     secret: randomBytes(32).toString("hex"),
   });
@@ -182,14 +188,20 @@ export async function exerciseOperations(
     });
     assert.deepEqual(updated.person.emailAliases, []);
     assert.deepEqual(updated.person.facialAliases, []);
+    const { person: linkTarget } = await call("POST", crm + "/people", 201, {
+      name: "Synthetic link target",
+      kind: "member",
+    });
+    personIds.push(linkTarget.id);
+    const placeholderFace = randomUUID();
     const { person: placeholder } = await call("POST", crm + "/people", 201, {
       name: "Synthetic placeholder",
       kind: "unknown",
-      facialId: "synthetic-placeholder-face",
+      facialId: placeholderFace,
     });
     personIds.push(placeholder.id);
     await call("POST", crm + `/people/${placeholder.id}/link`, 200, {
-      targetId: person.id,
+      targetId: linkTarget.id,
     });
     assert.deepEqual(
       (
@@ -200,6 +212,16 @@ export async function exerciseOperations(
       ).rows,
       [{ active: false, facial_id: null }],
     );
+    const doorEvent = await presence.inject({
+      method: "POST",
+      url: "/api/events",
+      headers: { authorization: `Bearer ${houseKey}` },
+      payload: { facial_id: placeholderFace, type: "entry" },
+    });
+    assert.equal(doorEvent.statusCode, 200, doorEvent.body);
+    const recorded = doorEvent.json();
+    if (recorded.unknown_person) personIds.push(recorded.event.person_id);
+    assert.equal(recorded.event.person_id, linkTarget.id);
     const photoUrl = crm + "/people/" + person.id + "/photo";
     for (const version of [1, 2]) {
       const uploaded = await app.inject({
@@ -493,7 +515,7 @@ export async function exerciseOperations(
     assert.equal(new URL(url).pathname.split("/")[1], "onboarding");
     const tokenOf = (url: string) => new URL(url).pathname.split("/")[2]!;
     const onboard = (action: string, token: string, cookie?: string) =>
-      onboarding.inject({
+      presence.inject({
         method: "POST",
         url: "/api/onboarding",
         headers: {
@@ -777,7 +799,7 @@ export async function exerciseOperations(
       ].map((action) => [action, ownerActor]),
     );
   } finally {
-    await onboarding.close();
+    await presence.close();
     storage.close();
     for (const [key, value] of Object.entries(original))
       if (value === undefined) delete process.env[key];
@@ -816,6 +838,7 @@ export async function exerciseOperations(
       );
       for (const table of [
         "presence_events",
+        "presence_person_facial_ids",
         "presence_door_access_jobs",
         "presence_onboarding_invites",
         "presence_registered_guests",
