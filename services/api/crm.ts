@@ -637,15 +637,42 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       (!exit && input.exitAt !== undefined)
     )
       denied(409);
-    const start = input.entryAt ?? entry?.at.getTime(),
-      end = input.exitAt ?? exit?.at.getTime();
     if (
       [input.entryAt, input.exitAt].some(
         (value) => value !== undefined && value > Date.now() + 60_000,
       )
     )
       denied(400);
-    if (start !== undefined && end !== undefined && start > end) denied(400);
+    const edits = [
+      [entry, input.entryAt],
+      [exit, input.exitAt],
+    ] as const;
+    const timestamps = edits.flatMap(([row, at]) =>
+      row && at !== undefined && at !== row.at.getTime()
+        ? [{ id: row.id, at: new Date(at) }]
+        : [],
+    );
+    if (timestamps.length) {
+      const { rows } = await ctx.c.query<{ crossed: boolean }>(
+        `WITH edits AS (SELECT * FROM jsonb_to_recordset($4::jsonb) AS patch(id uuid, at timestamptz))
+        SELECT EXISTS (
+          SELECT 1 FROM edits patch
+          JOIN app.presence_events event ON event.tenant_id=$1 AND event.id=patch.id
+          JOIN app.presence_events peer ON peer.tenant_id=$1 AND peer.person_id=$2
+            AND peer.area=$3 AND peer.type IN ('in','out') AND peer.id<>event.id
+          LEFT JOIN edits peer_patch ON peer_patch.id=peer.id
+          WHERE ((event.at,event.seq) < (peer.at,peer.seq))
+            <> ((patch.at,event.seq) < (COALESCE(peer_patch.at,peer.at),peer.seq))
+        ) AS crossed`,
+        [
+          tenantId,
+          movement.personId,
+          movement.area,
+          JSON.stringify(timestamps),
+        ],
+      );
+      if (rows[0]?.crossed) denied(400);
+    }
     if (input.profile) {
       if (movement.kind !== "guest") denied(409);
       const profile = input.profile;
@@ -690,16 +717,11 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
         ],
       );
     }
-    for (const [row, at] of [
-      [entry, input.entryAt],
-      [exit, input.exitAt],
-    ] as const) {
-      if (row && at !== undefined)
-        await ctx.c.query(
-          "UPDATE app.presence_events SET at=$3 WHERE tenant_id=$1 AND id=$2",
-          [tenantId, row.id, new Date(at)],
-        );
-    }
+    for (const { id, at } of timestamps)
+      await ctx.c.query(
+        "UPDATE app.presence_events SET at=$3 WHERE tenant_id=$1 AND id=$2",
+        [tenantId, id, at],
+      );
     if (entry && input.details)
       await ctx.c.query(
         `UPDATE app.presence_events SET reason=$3,reason_detail=$4,host_member_name=$5

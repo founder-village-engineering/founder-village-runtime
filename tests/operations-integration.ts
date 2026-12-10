@@ -138,6 +138,23 @@ export async function exerciseOperations(
       personId: person.id,
       type: "out",
     });
+    const followingId = randomUUID();
+    const checkout = Date.parse(exit.at);
+    await migration.query(
+      `INSERT INTO app.presence_events(id,tenant_id,person_id,seq,area,type,at)
+      SELECT $1,$2,$3,max(seq)+1,'front-door','in',$4 FROM app.presence_events WHERE tenant_id=$2`,
+      [followingId, tenantId, person.id, new Date(checkout + 1000)],
+    );
+    await call("PATCH", crm + "/visits/" + row.id, 400, {
+      exitAt: checkout + 2000,
+    });
+    await call("PATCH", crm + "/visits/" + row.id, 200, {
+      exitAt: checkout + 500,
+    });
+    await migration.query(
+      "DELETE FROM app.presence_events WHERE tenant_id=$1 AND id=$2",
+      [tenantId, followingId],
+    );
     const historyDate = new Intl.DateTimeFormat("en-CA", {
       timeZone: "America/Sao_Paulo",
       year: "numeric",
@@ -329,6 +346,7 @@ export async function exerciseOperations(
         "visit_create",
         "visit_update",
         "visit_create",
+        "visit_update",
         "person_delete",
         "visit_delete",
       ].map((action) => [action, ownerActor]),
