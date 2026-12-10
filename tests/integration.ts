@@ -24,9 +24,11 @@ import { exerciseTeam } from "./team-integration.ts";
 import { exerciseMembers } from "./members-integration.ts";
 import { exercisePlatformSchema } from "./platform-schema-integration.ts";
 import { exercisePresenceSchema } from "./presence-schema-integration.ts";
+import { exercisePresenceWorker } from "./presence-worker-integration.ts";
 import { exerciseAtlasBancoSchema } from "./atlas-banco-schema-integration.ts";
 import { exerciseOperations } from "./operations-integration.ts";
 import { exercisePlatformIdentities } from "./platform-identities-integration.ts";
+import { exercisePlatformConvexImport } from "./platform-convex-import-integration.ts";
 import { exercisePlatformRoutes } from "./platform-routes-integration.ts";
 if (!local()) throw new Error("Integration fixtures are local-only");
 process.env.FV_LOCAL_AUTH_FIXTURES = "1";
@@ -87,6 +89,15 @@ try {
     proof.push(
       "Presence people, events and admission migration replay, tenant isolation and restricted role grants",
     );
+    const presenceWorker = pool("WORKER_FOUNDER_VILLAGE_APP_DATABASE_URL");
+    try {
+      await exercisePresenceWorker(presenceWorker, platformMigration);
+      proof.push(
+        "Presence worker scheduling, tenant isolation, and provider queues",
+      );
+    } finally {
+      await presenceWorker.end();
+    }
     await exerciseAtlasBancoSchema(
       namespaces[primaryApplicationId]!,
       platformMigration,
@@ -104,6 +115,13 @@ try {
     );
     proof.push(
       "verified Keycloak identity reconciliation and tenant-private pending report",
+    );
+    await exercisePlatformConvexImport(
+      namespaces[primaryApplicationId]!,
+      platformMigration,
+    );
+    proof.push(
+      "Convex ZIP rollback, upsert replay, reference and object reconciliation",
     );
     await exercisePlatformRoutes(
       app,

@@ -43,6 +43,24 @@ const presenceTables = [
   ...admissionAdminReadable,
   ...admissionMigratorOnly,
 ];
+const workerReadable = [
+  "presence_people",
+  "presence_events",
+  "presence_door_access_jobs",
+  "presence_admission_exceptions",
+  "presence_membership_reminders",
+  "presence_luma_grants",
+  "presence_luma_revokes",
+  "presence_face_clock_ins",
+];
+const workerInsertable = [
+  "presence_events",
+  "presence_door_access_jobs",
+  "presence_admission_audits",
+  "presence_admission_exceptions",
+  "presence_membership_reminders",
+  "presence_luma_revokes",
+];
 
 export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
   const history = () =>
@@ -90,7 +108,8 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
     const canRead =
       role.endsWith("_migrator") ||
       (role.endsWith("_api") &&
-        [...adminReadable, ...admissionAdminReadable].includes(relation));
+        [...adminReadable, ...admissionAdminReadable].includes(relation)) ||
+      (role.endsWith("_worker") && workerReadable.includes(relation));
     assert.equal(reads, canRead, `${role}: ${relation}`);
     assert.equal(reads_columns, canRead, `${role}: ${relation}`);
     const apiWritable = [
@@ -107,7 +126,8 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
     assert.equal(
       writes,
       role.endsWith("_migrator") ||
-        (role.endsWith("_api") && apiWritable.includes(relation)),
+        (role.endsWith("_api") && apiWritable.includes(relation)) ||
+        (role.endsWith("_worker") && workerInsertable.includes(relation)),
       `${role}: ${relation}`,
     );
   }
