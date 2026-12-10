@@ -62,6 +62,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     earlierCancellationId = `evt_${randomUUID().replaceAll("-", "")}`,
     laterPaidId = `evt_${randomUUID().replaceAll("-", "")}`,
     lateOldPeriodId = `evt_${randomUUID().replaceAll("-", "")}`,
+    resubscriptionId = `evt_${randomUUID().replaceAll("-", "")}`,
     deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
   const hmac = (secret: string, value: string) =>
     createHmac("sha256", secret).update(value).digest("hex");
@@ -661,6 +662,11 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       ).rows,
       [{ member_id: memberId, onboarding_step: "done" }],
     );
+    const memberFace = randomUUID();
+    await migration.query(
+      "UPDATE app.presence_people SET facial_id=$3 WHERE tenant_id=$1 AND id=$2",
+      [communityId, pending.id, memberFace],
+    );
     const deleted = {
       id: deletedId,
       type: "customer.subscription.deleted",
@@ -679,6 +685,55 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
         )
       ).rows[0].admission_status,
       "access_expired",
+    );
+    await migration.query(
+      `INSERT INTO app.presence_luma_grants(id,tenant_id,person_id,tier,status,attempts,updated_at)
+       VALUES ($1,$2,$3,'nomadic','revoked',1,now())`,
+      [randomUUID(), communityId, pending.id],
+    );
+    const renewalStart = Math.floor(Date.now() / 1000) - 60;
+    const renewalEnd = renewalStart + 2592000;
+    expect(
+      await stripe({
+        ...paid,
+        id: resubscriptionId,
+        created: renewalStart,
+        data: {
+          object: {
+            ...paid.data.object,
+            lines: {
+              data: [
+                {
+                  price: { id: "price_fixture" },
+                  period: { start: renewalStart, end: renewalEnd },
+                },
+              ],
+            },
+          },
+        },
+      }),
+      200,
+    );
+    assert.equal(await membershipEnd(), renewalEnd * 1000);
+    assert.deepEqual(
+      (
+        await migration.query(
+          `SELECT p.active,p.admission_status,j.change,g.status AS luma_status
+           FROM app.presence_people p
+           JOIN app.presence_door_access_jobs j ON (j.tenant_id,j.person_id)=(p.tenant_id,p.id) AND j.status='pending'
+           JOIN app.presence_luma_grants g ON (g.tenant_id,g.person_id)=(p.tenant_id,p.id)
+           WHERE p.tenant_id=$1 AND p.id=$2`,
+          [communityId, pending.id],
+        )
+      ).rows,
+      [
+        {
+          active: true,
+          admission_status: "access_active",
+          change: "restored",
+          luma_status: "pending",
+        },
+      ],
     );
     assert.equal(
       (await api.query("SELECT * FROM app.presence_onboarding_invites"))
@@ -731,6 +786,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
             earlierCancellationId,
             laterPaidId,
             lateOldPeriodId,
+            resubscriptionId,
             deletedId,
           ],
         ],
@@ -741,6 +797,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       );
       for (const table of [
         "presence_face_clock_ins",
+        "presence_door_access_jobs",
+        "presence_luma_grants",
         "presence_luma_revokes",
         "presence_onboarding_invites",
         "presence_registered_guests",

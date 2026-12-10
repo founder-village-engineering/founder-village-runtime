@@ -24,6 +24,7 @@ type StripePerson = Person & {
   admission_status: string | null;
   tier: string | null;
   stripe_customer_id: string | null;
+  stripe_subscription_id: string | null;
   membership_starts_at: Date | null;
   membership_ends_at: Date | null;
 };
@@ -80,13 +81,13 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
   if (await spent(c, input.eventId)) return { outcome: "duplicate" as const };
   const found = (
     await c.query<StripePerson & { matched_email: boolean }>(
-      `SELECT p.id,p.source_uuid,p.kind,p.admission_status,p.tier,p.stripe_customer_id,p.membership_ends_at,
+      `SELECT p.id,p.source_uuid,p.kind,p.admission_status,p.tier,p.stripe_customer_id,p.stripe_subscription_id,p.membership_ends_at,p.facial_id,
        (coalesce(lower(p.email)=$3,false) OR EXISTS (
         SELECT 1 FROM app.presence_person_emails e WHERE e.tenant_id=p.tenant_id AND e.person_id=p.id AND lower(e.email)=$3
        )) AS matched_email FROM app.presence_people p WHERE p.tenant_id=$1 AND (
          p.stripe_customer_id=$2 OR lower(p.email)=$3 OR EXISTS (
           SELECT 1 FROM app.presence_person_emails e WHERE e.tenant_id=p.tenant_id AND e.person_id=p.id AND lower(e.email)=$3
-         ))`,
+       )) FOR UPDATE OF p`,
       [presenceTenant, input.customerId, input.email],
     )
   ).rows;
@@ -180,6 +181,14 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
   const advance =
     !person ||
     (person.kind === "member" && person.admission_status === "pending_payment");
+  const now = Date.now();
+  const restore =
+    person?.kind === "member" &&
+    person.admission_status === "access_expired" &&
+    Boolean(start && end && start.getTime() <= now && now < end.getTime()) &&
+    (!keepSubscription ||
+      !person.stripe_subscription_id ||
+      person.stripe_subscription_id === input.subscriptionId);
   await receipt(c, input.eventId, ref, input.priceId);
   await c.query(
     `UPDATE app.presence_people SET payment_eligible=true,membership_source='stripe',updated_at=now(),
@@ -189,7 +198,9 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
        stripe_event_id=CASE WHEN $10 THEN coalesce(stripe_event_id,$7) ELSE $7 END,
        membership_starts_at=CASE WHEN $11 THEN membership_starts_at ELSE coalesce($8,membership_starts_at) END,
        membership_ends_at=CASE WHEN $11 THEN membership_ends_at ELSE coalesce($9,membership_ends_at) END,
-       admission_status=CASE WHEN $12 THEN 'pending_photo' ELSE admission_status END,email=coalesce(email,$13)
+       admission_status=CASE WHEN $14 THEN 'access_active' WHEN $12 THEN 'pending_photo' ELSE admission_status END,
+       active=CASE WHEN $14 THEN true ELSE active END,
+       door_revision=door_revision+CASE WHEN $14 THEN 1 ELSE 0 END,email=coalesce(email,$13)
      WHERE tenant_id=$2 AND id=$1`,
     [
       id,
@@ -205,6 +216,7 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
       keepTerm,
       advance,
       input.email,
+      restore,
     ],
   );
   if (advance) {
@@ -220,6 +232,22 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
         [randomUUID(), presenceTenant, id],
       );
   }
+  if (restore) {
+    const face = person.facial_id;
+    if (face && face === face.trim() && face.length <= 60) {
+      await c.query(
+        `UPDATE app.presence_door_access_jobs SET status='done',updated_at=now()
+         WHERE tenant_id=$1 AND person_id=$2 AND status='pending'`,
+        [presenceTenant, id],
+      );
+      await c.query(
+        `INSERT INTO app.presence_door_access_jobs (id,tenant_id,person_id,change,status,facial_id)
+         VALUES ($1,$2,$3,'restored','pending',$4)`,
+        [randomUUID(), presenceTenant, id, face],
+      );
+    }
+    await audit(c, "status_change", ref, "access_expired", "access_active");
+  }
   await audit(
     c,
     "payment_recorded",
@@ -227,7 +255,7 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
     advance ? "pending_payment" : null,
     advance ? "pending_photo" : null,
   );
-  await queueLumaGrant(c, id);
+  await queueLumaGrant(c, id, restore);
   return { outcome: "recorded" as const };
 }
 
