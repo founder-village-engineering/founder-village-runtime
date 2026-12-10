@@ -59,17 +59,23 @@ async function expire(c: pg.PoolClient, now: Date) {
          SELECT 1 FROM app.presence_luma_revokes r WHERE r.tenant_id=$1 AND r.person_id=e.id
        )
      ), removals AS (
-       SELECT id,facial_id FROM expired WHERE length(facial_id) BETWEEN 1 AND 60
-         AND facial_id !~ '^[[:space:]]|[[:space:]]$'
+       SELECT e.id,e.facial_id,latest.id AS job_id FROM expired e LEFT JOIN LATERAL (
+         SELECT d.id FROM app.presence_door_access_jobs d WHERE d.tenant_id=$1 AND d.person_id=e.id
+         ORDER BY d.updated_at DESC,d.id DESC LIMIT 1
+       ) latest ON true
+       WHERE length(e.facial_id) BETWEEN 1 AND 60 AND e.facial_id !~ '^[[:space:]]|[[:space:]]$'
      ), reset_door AS (
-       UPDATE app.presence_door_access_jobs d SET change='removed',status='pending',facial_id=r.facial_id,updated_at=$2
+       UPDATE app.presence_door_access_jobs d
+       SET change=CASE WHEN d.id=r.job_id THEN 'removed' ELSE d.change END,
+           status=CASE WHEN d.id=r.job_id THEN 'pending' ELSE 'done' END,
+           facial_id=CASE WHEN d.id=r.job_id THEN r.facial_id ELSE d.facial_id END,
+           updated_at=CASE WHEN d.id=r.job_id THEN $2 ELSE d.updated_at END
        FROM removals r WHERE d.tenant_id=$1 AND d.person_id=r.id
+         AND (d.id=r.job_id OR d.status='pending')
      )
      INSERT INTO app.presence_door_access_jobs(id,tenant_id,person_id,change,status,facial_id,updated_at)
      SELECT gen_random_uuid(),$1,r.id,'removed','pending',r.facial_id,$2 FROM removals r
-     WHERE NOT EXISTS (
-       SELECT 1 FROM app.presence_door_access_jobs d WHERE d.tenant_id=$1 AND d.person_id=r.id
-     )`,
+     WHERE r.job_id IS NULL`,
     [communityId, now],
   );
 }

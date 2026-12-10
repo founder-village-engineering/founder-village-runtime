@@ -36,6 +36,32 @@ type DoorPerson = {
   door_revision: number;
 };
 
+export async function queueDoorAccess(
+  c: pg.PoolClient,
+  tenant: string,
+  person: string,
+  change: "removed" | "restored",
+  face: string,
+) {
+  await c.query(
+    `WITH latest AS (
+       SELECT id FROM app.presence_door_access_jobs
+       WHERE tenant_id=$1 AND person_id=$2 ORDER BY updated_at DESC,id DESC LIMIT 1
+     ), reset AS (
+       UPDATE app.presence_door_access_jobs j
+       SET change=CASE WHEN j.id=l.id THEN $3 ELSE j.change END,
+           status=CASE WHEN j.id=l.id THEN 'pending' ELSE 'done' END,
+           facial_id=CASE WHEN j.id=l.id THEN $4 ELSE j.facial_id END,
+           updated_at=CASE WHEN j.id=l.id THEN now() ELSE j.updated_at END
+       FROM latest l WHERE j.tenant_id=$1 AND j.person_id=$2
+         AND (j.id=l.id OR j.status='pending')
+     )
+     INSERT INTO app.presence_door_access_jobs(id,tenant_id,person_id,change,status,facial_id)
+     SELECT $5,$1,$2,$3,'pending',$4 WHERE NOT EXISTS (SELECT 1 FROM latest)`,
+    [tenant, person, change, face, randomUUID()],
+  );
+}
+
 async function claimNonce(db: pg.Pool, nonce: string, now: number) {
   return presenceContext(db, "door", true, async (c) => {
     const expiry = new Date(now - 600_000);

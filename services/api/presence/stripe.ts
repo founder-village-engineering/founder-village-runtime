@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
+import { queueDoorAccess } from "./door.ts";
 import { header, rawBodies, unavailable } from "./protocol.ts";
 import {
   nameKey,
@@ -288,18 +289,8 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
       face &&
       face === face.trim() &&
       face.length <= 60
-    ) {
-      await c.query(
-        `UPDATE app.presence_door_access_jobs SET status='done',updated_at=now()
-         WHERE tenant_id=$1 AND person_id=$2 AND status='pending'`,
-        [presenceTenant, id],
-      );
-      await c.query(
-        `INSERT INTO app.presence_door_access_jobs (id,tenant_id,person_id,change,status,facial_id)
-         VALUES ($1,$2,$3,'restored','pending',$4)`,
-        [randomUUID(), presenceTenant, id, face],
-      );
-    }
+    )
+      await queueDoorAccess(c, presenceTenant, id, "restored", face);
     await audit(c, "status_change", ref, "access_expired", restoreStatus);
   }
   await audit(
@@ -438,17 +429,7 @@ function subscription(
       if (expires) {
         const face = person.facial_id;
         if (face && face === face.trim() && face.length <= 60)
-          await c.query(
-            `WITH existing AS (
-             SELECT id FROM app.presence_door_access_jobs WHERE tenant_id=$2 AND person_id=$3 ORDER BY updated_at DESC LIMIT 1
-           ), renewed AS (
-             UPDATE app.presence_door_access_jobs SET change='removed',status='pending',facial_id=$4,updated_at=now()
-               WHERE id IN (SELECT id FROM existing)
-           )
-           INSERT INTO app.presence_door_access_jobs (id,tenant_id,person_id,change,status,facial_id,updated_at)
-           SELECT $1,$2,$3,'removed','pending',$4,now() WHERE NOT EXISTS (SELECT 1 FROM existing)`,
-            [randomUUID(), presenceTenant, person.id, face],
-          );
+          await queueDoorAccess(c, presenceTenant, person.id, "removed", face);
       }
     }
     return { outcome: "recorded" as const };
