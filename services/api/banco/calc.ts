@@ -169,6 +169,24 @@ function punchesOf(e: Partial<PunchSlots> | null | undefined): OrderedPunch[] {
 }
 
 function orderPunches(punches: OrderedPunch[]): OrderedPunch[] {
+  const [firstIn, firstOut, secondIn, secondOut] = punches;
+  if (
+    firstIn &&
+    firstOut &&
+    secondIn &&
+    secondOut &&
+    firstIn.minutes <= firstOut.minutes &&
+    firstOut.minutes <= secondIn.minutes &&
+    secondOut.minutes < secondIn.minutes &&
+    1440 - secondIn.minutes + secondOut.minutes <= OVERNIGHT_MAX_MINUTES
+  ) {
+    return [
+      firstIn,
+      firstOut,
+      secondIn,
+      { ...secondOut, minutes: secondOut.minutes + 1440, overnight: true },
+    ];
+  }
   const sorted = [...punches].sort((a, b) => {
     if (a.minutes !== b.minutes) return a.minutes - b.minutes;
     if (a.kind !== b.kind) return a.kind === "in" ? -1 : 1;
