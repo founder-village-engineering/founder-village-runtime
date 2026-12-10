@@ -45,6 +45,9 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
   const member = doc("member", {
     klausUserId: id("user"),
     email: "convex-fixture@example.test",
+    privyWalletAddress: "fixture-wallet",
+    memberSince: "2024-10-04",
+    kycStatus: "verified",
     tokenBalanceUnits: "18446744073709551615",
   });
   const memory = new Map<string, Buffer>();
@@ -64,7 +67,12 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
   const apply = (mode: "apply" | "reconcile", path: string) =>
     importConvex(db, mode, deployment, path, () => store);
 
-  async function fixture(label: string, personName: string, seq = 500001) {
+  async function fixture(
+    label: string,
+    personName: string,
+    seq = 500001,
+    options: { omitMember?: boolean } = {},
+  ) {
     const content = join(root, label);
     await mkdir(content);
     const tables = {
@@ -78,7 +86,7 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
         }),
       ],
       authSessions: [doc("excluded", {})],
-      founderVillageMembers: [member],
+      founderVillageMembers: options.omitMember ? [] : [member],
       companies: [
         doc("company", {
           slug: deployment,
@@ -338,6 +346,34 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
       expected: 1,
       found: 0,
     });
+
+    const withoutMember = await fixture(
+      "without-member",
+      "Updated Fixture Person",
+      undefined,
+      { omitMember: true },
+    );
+    const retained = await apply("apply", withoutMember);
+    assert.equal(retained.tables.founderVillageMembers!.retained, 1);
+    assert.deepEqual(
+      (
+        await db.query(
+          `SELECT d.privy_wallet_address, d.member_since::text, d.kyc_status, d.token_balance_units
+         FROM app.member_platform_details d JOIN app.platform_import_ids i
+           ON (i.tenant_id, i.target_id) = (d.tenant_id, d.member_id)
+         WHERE i.tenant_id = $1 AND i.source_table = 'founderVillageMembers' AND i.source_id = $2`,
+          [tenant, id("member")],
+        )
+      ).rows,
+      [
+        {
+          privy_wallet_address: member.privyWalletAddress,
+          member_since: member.memberSince,
+          kyc_status: member.kycStatus,
+          token_balance_units: member.tokenBalanceUnits,
+        },
+      ],
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
     await transaction(db, async (client) => {
