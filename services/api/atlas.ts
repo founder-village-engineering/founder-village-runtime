@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { z } from "zod";
 import { denied } from "../../packages/auth/index.ts";
@@ -28,7 +28,7 @@ import {
 const relationship =
   'status,met_date::text AS "metDate",to_char(scheduled_at,\'YYYY-MM-DD"T"HH24:MI\') AS "scheduledAt",notes,discovery,answers,nps,next_steps AS "nextSteps",source_atlas_id AS "importedFrom",floor(extract(epoch from updated_at)*1000)::bigint::text AS "updatedAt"';
 const batch =
-  'id AS "importId",file_name AS "fileName",exported_at AS "exportedAt",status,rows,intros,created_at AS "createdAt"';
+  'id AS "importId",file_name AS "fileName",exported_at AS "exportedAt",status,rows,intros,(extract(epoch from created_at)*1000)::float8 AS "createdAt"';
 const defaults = {
   status: "not-contacted",
   metDate: null,
@@ -146,7 +146,11 @@ export function registerAtlasRoutes(app: FastifyInstance, db: pg.Pool) {
   const route = (
     method: "GET" | "PUT" | "POST" | "DELETE" | "PATCH",
     url: string,
-    run: (ctx: AdminContext, req: FastifyRequest) => Promise<unknown>,
+    run: (
+      ctx: AdminContext,
+      req: FastifyRequest,
+      reply: FastifyReply,
+    ) => Promise<unknown>,
     bodyLimit?: number,
   ) =>
     app.route({
@@ -155,7 +159,9 @@ export function registerAtlasRoutes(app: FastifyInstance, db: pg.Pool) {
       bodyLimit,
       handler: async (req, reply) => {
         try {
-          const result = await adminContext(db, req, (ctx) => run(ctx, req));
+          const result = await adminContext(db, req, (ctx) =>
+            run(ctx, req, reply),
+          );
           return result === undefined ? reply.code(204).send() : result;
         } catch (error) {
           if (error instanceof AtlasImportError) denied(400);
@@ -500,7 +506,7 @@ export function registerAtlasRoutes(app: FastifyInstance, db: pg.Pool) {
     };
   });
   for (const action of ["match", "skip"] as const)
-    route("POST", "/import-rows/:id/" + action, async (ctx, req) => {
+    route("POST", "/import-rows/:id/" + action, async (ctx, req, reply) => {
       const { id } = idParam.parse(req.params);
       const { import_id } = found(
         (
@@ -522,7 +528,10 @@ export function registerAtlasRoutes(app: FastifyInstance, db: pg.Pool) {
           )
         ).rows[0],
       );
-      if (row.state !== "pending") denied(409);
+      if (row.state !== "pending") {
+        reply.code(409);
+        return { state: "resolved", error: "Esse registro já foi revisado." };
+      }
       let personId: string | null = null;
       if (action === "match") {
         const input = z
@@ -535,16 +544,30 @@ export function registerAtlasRoutes(app: FastifyInstance, db: pg.Pool) {
           "SELECT id FROM app.presence_atlas_import_rows WHERE tenant_id=$1 AND import_id=$2 AND person_id=$3",
           [tenantId, import_id, personId],
         );
-        if (claimed.rowCount) denied(409);
+        if (claimed.rowCount) {
+          reply.code(409);
+          return {
+            state: "duplicate",
+            error: "Essa pessoa já foi usada nesta importação.",
+          };
+        }
         if (!row.intro_only) {
           const existing = await ctx.c.query(
-            "SELECT id FROM app.presence_atlas_relationships WHERE tenant_id=$1 AND person_id=$2",
+            `SELECT ${relationship} FROM app.presence_atlas_relationships WHERE tenant_id=$1 AND person_id=$2`,
             [tenantId, personId],
           );
-          if (existing.rowCount && !input.overwrite) denied(409);
+          if (existing.rows[0] && !input.overwrite) {
+            reply.code(409);
+            return {
+              state: "conflict",
+              existing: view(existing.rows[0]),
+              error:
+                "Essa pessoa já tem dados no Atlas; confirme para substituir.",
+            };
+          }
           await save(ctx, personId, {
             ...row.record,
-            nextSteps: "",
+            nextSteps: existing.rows[0]?.nextSteps ?? "",
             atlasId: row.atlas_id,
           });
         }

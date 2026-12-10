@@ -17,6 +17,7 @@ import {
 } from "./operations.ts";
 import { registerAdmissionRoutes } from "./crm-admission.ts";
 import { registerCrmPhotos } from "./crm-photos.ts";
+import { retryBancoFaceClock } from "./banco.ts";
 
 export const crmBase = adminBase + "/crm";
 const kind = z.enum(["member", "staff", "guest", "unknown"]);
@@ -25,19 +26,105 @@ const personFields = z.object({
   name: required(180),
   kind,
   active: z.boolean().optional(),
-  email: z.email().max(254).nullable(),
+  email: z
+    .union([z.email().max(254), z.literal("").transform(() => null)])
+    .nullable(),
   phone: text(60).nullable(),
   company: text(180).nullable(),
   notes: text(5000).nullable(),
   linkedinUrl: z
-    .url({ protocol: /^https$/ })
-    .max(500)
+    .union([
+      z.url({ protocol: /^https$/ }).max(500),
+      z.literal("").transform(() => null),
+    ])
     .nullable(),
+  fullName: text(180).nullable(),
+  bio: text(3000).nullable(),
+  facialId: text(60)
+    .transform((value) => value || null)
+    .nullable(),
+  klausUserId: z
+    .union([z.uuid(), z.literal("").transform(() => null)])
+    .nullable(),
+  emailAliases: z
+    .array(
+      z
+        .email()
+        .max(254)
+        .transform((value) => value.toLowerCase()),
+    )
+    .max(50),
+  facialAliases: z.array(required(60)).max(50),
 });
 const personColumns =
   'id, name, kind, active, email, phone, company, notes, linkedin_url AS "linkedinUrl", photo_version AS "photoVersion"';
+const directoryColumns = `p.id AS "personId",p.full_name AS "fullName",p.bio,p.facial_id AS "facialId",p.member_id AS "klausUserId",
+  coalesce(p.photo_url LIKE 'https://%',false) AS "hasExternalPhoto",
+  EXISTS (SELECT 1 FROM app.presence_person_photos a WHERE (a.tenant_id,a.person_id)=(p.tenant_id,p.id)) AS "hasPhoto",
+  ARRAY(SELECT DISTINCT a.email FROM app.presence_person_emails a WHERE (a.tenant_id,a.person_id)=(p.tenant_id,p.id)
+    AND lower(a.email) IS DISTINCT FROM lower(p.email) ORDER BY a.email) AS "emailAliases",
+  ARRAY(SELECT DISTINCT a.facial_id FROM app.presence_person_facial_ids a WHERE (a.tenant_id,a.person_id)=(p.tenant_id,p.id)
+    AND a.facial_id IS DISTINCT FROM p.facial_id ORDER BY a.facial_id) AS "facialAliases"`;
 const guestColumns =
-  'id, person_id AS "personId", first_name AS "firstName", last_name AS "lastName", email, whatsapp, reason, member_name AS "memberName", other_text AS "otherText"';
+  'id, id AS "_id", person_id AS "personId", first_name AS "firstName", last_name AS "lastName", email, whatsapp, reason, member_name AS "memberName", other_text AS "otherText", (extract(epoch from created_at)*1000)::float8 AS "createdAt"';
+
+async function directoryPerson(c: pg.PoolClient, id: string) {
+  return found(
+    (
+      await c.query(
+        `SELECT ${personColumns},${directoryColumns} FROM app.presence_people p WHERE tenant_id=$1 AND id=$2`,
+        [tenantId, id],
+      )
+    ).rows[0],
+  );
+}
+
+async function updateAliases(
+  ctx: AdminContext,
+  id: string,
+  input: Partial<z.output<typeof personFields>>,
+) {
+  if (input.emailAliases !== undefined) {
+    await ctx.c.query(
+      `DELETE FROM app.presence_person_emails a USING app.presence_people p
+      WHERE (a.tenant_id,a.person_id)=(p.tenant_id,p.id) AND p.tenant_id=$1 AND p.id=$2
+      AND lower(a.email) IS DISTINCT FROM lower(p.email) AND NOT lower(a.email)=ANY($3::text[])`,
+      [tenantId, id, input.emailAliases],
+    );
+    await ctx.c.query(
+      `INSERT INTO app.presence_person_emails(id,tenant_id,person_id,email,source)
+      SELECT gen_random_uuid(),$1,$2,email,'admin' FROM (SELECT DISTINCT unnest($3::text[]) AS email) wanted
+      WHERE NOT EXISTS (SELECT 1 FROM app.presence_person_emails a WHERE a.tenant_id=$1 AND a.person_id=$2 AND lower(a.email)=wanted.email)`,
+      [tenantId, id, input.emailAliases],
+    );
+  }
+  if (input.facialAliases !== undefined || input.facialId) {
+    const faces = [
+      ...(input.facialAliases ?? []),
+      ...(input.facialId ? [input.facialId] : []),
+    ];
+    const conflicts = await ctx.c.query(
+      `SELECT 1 FROM app.presence_people WHERE tenant_id=$1 AND id<>$2 AND facial_id=ANY($3::text[])
+      UNION ALL SELECT 1 FROM app.presence_person_facial_ids WHERE tenant_id=$1 AND person_id<>$2 AND facial_id=ANY($3::text[])`,
+      [tenantId, id, faces],
+    );
+    if (conflicts.rowCount) denied(409);
+  }
+  if (input.facialAliases !== undefined) {
+    await ctx.c.query(
+      `DELETE FROM app.presence_person_facial_ids a USING app.presence_people p
+      WHERE (a.tenant_id,a.person_id)=(p.tenant_id,p.id) AND p.tenant_id=$1 AND p.id=$2
+      AND a.facial_id IS DISTINCT FROM p.facial_id AND NOT a.facial_id=ANY($3::text[])`,
+      [tenantId, id, input.facialAliases],
+    );
+    await ctx.c.query(
+      `INSERT INTO app.presence_person_facial_ids(id,tenant_id,person_id,facial_id)
+      SELECT gen_random_uuid(),$1,$2,face FROM (SELECT DISTINCT unnest($3::text[]) AS face) wanted
+      WHERE NOT EXISTS (SELECT 1 FROM app.presence_person_facial_ids a WHERE a.tenant_id=$1 AND a.person_id=$2 AND a.facial_id=wanted.face)`,
+      [tenantId, id, input.facialAliases],
+    );
+  }
+}
 const visitProfile = z
   .object({
     firstName: required(80),
@@ -56,11 +143,24 @@ const visitProfile = z
   .strict();
 const eventColumns =
   'e.id, e.person_id AS "personId", p.name, p.kind, e.area, e.type, e.at, e.source, e.reason, e.reason_detail AS "reasonDetail", e.host_person_id AS "hostPersonId", e.host_member_name AS "hostMemberName"';
+const retryableClock = `(status IN ('failed_auth','failed_request')
+  OR (status='pending' AND last_error IS NOT NULL AND updated_at<=now()-interval '2 minutes'
+    AND (attempts>=5 OR last_error IN ('hub_429','hub_5xx','network'))))`;
+const clockSummary = `id,person_id AS "personId",slug,sp_day::text AS date,sp_day::text AS "spDay",
+  clock_hhmm AS at,clock_hhmm AS "clockHhmm",status,attempts,last_error AS "lastError",${retryableClock} AS retryable`;
 
 async function lockEvents(c: pg.PoolClient) {
   await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
     `presence-events:${tenantId}`,
   ]);
+}
+
+async function guestDeletable(c: pg.PoolClient, person: string, ids: string[]) {
+  const { rows } = await c.query<{ allowed: boolean }>(
+    "SELECT app.operations_guest_deletable($1,$2,$3) AS allowed",
+    [tenantId, person, ids],
+  );
+  return rows[0]?.allowed === true;
 }
 
 type Movement = {
@@ -155,7 +255,8 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       )
       SELECT e.id, e.person_id AS "personId", p.name, p.kind, e.at, e.area, e.type
       FROM latest e JOIN app.presence_people p ON p.tenant_id=$1 AND p.id=e.person_id
-      WHERE e.type='in' AND p.active ORDER BY e.at DESC LIMIT 200`,
+      WHERE p.active AND (e.type='in' OR e.at >= now()-interval '24 hours')
+      ORDER BY e.type='in' DESC, e.at DESC, e.id LIMIT 200`,
         [tenantId],
       )
     ).rows,
@@ -172,8 +273,8 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
     const { q, kind, cursor } = peopleQuery.parse(req.query);
     if (picker && !q) denied(400);
     const { rows } = await ctx.c.query(
-      `SELECT ${picker ? "id, name, kind" : personColumns}
-      FROM app.presence_people WHERE tenant_id=$1 AND ($2::uuid IS NULL OR id > $2)
+      `SELECT ${picker ? "id, name, kind" : personColumns + "," + directoryColumns}
+      FROM app.presence_people p WHERE tenant_id=$1 AND ($2::uuid IS NULL OR id > $2)
       AND ($3::text IS NULL OR strpos(lower(name),lower($3)) > 0)
       AND ($4::text IS NULL OR kind=$4) AND (NOT $5::boolean OR active)
       ORDER BY id LIMIT 21`,
@@ -195,8 +296,8 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       .parse(req.body);
     const { rows } = await ctx.c.query(
       `
-      INSERT INTO app.presence_people(id,tenant_id,name,name_key,kind,active,email,phone,company,notes,linkedin_url)
-      VALUES($1,$2,$3,lower($3),$4,$5,$6,$7,$8,$9,$10) RETURNING ${personColumns}`,
+      INSERT INTO app.presence_people(id,tenant_id,name,name_key,kind,active,email,phone,company,notes,linkedin_url,full_name,bio,facial_id,member_id)
+      VALUES($1,$2,$3,lower($3),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
       [
         randomUUID(),
         tenantId,
@@ -208,15 +309,37 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
         input.company ?? null,
         input.notes ?? null,
         input.linkedinUrl ?? null,
+        input.fullName ?? null,
+        input.bio ?? null,
+        input.facialId ?? null,
+        input.klausUserId ?? null,
       ],
     );
+    await updateAliases(ctx, rows[0].id, input);
     await crmAudit(ctx, "person_create", rows[0].id, Object.keys(input));
     reply.code(201);
-    return { person: rows[0] };
+    return { person: await directoryPerson(ctx.c, rows[0].id) };
   });
   route("PATCH", "/people/:id", async (ctx, req) => {
     const { id } = idParam.parse(req.params);
     const input = personFields.partial().strict().parse(req.body);
+    if (input.facialId !== undefined) {
+      const current = found(
+        (
+          await ctx.c.query(
+            `SELECT facial_id, admission_status IS NOT NULL OR door_confirmed_at IS NOT NULL AS managed
+             FROM app.presence_people WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+            [tenantId, id],
+          )
+        ).rows[0],
+      );
+      if (
+        current.managed &&
+        current.facial_id !== null &&
+        current.facial_id !== input.facialId
+      )
+        denied(409);
+    }
     const columns = {
       name: "name",
       kind: "kind",
@@ -226,22 +349,30 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       company: "company",
       notes: "notes",
       linkedinUrl: "linkedin_url",
+      fullName: "full_name",
+      bio: "bio",
+      facialId: "facial_id",
+      klausUserId: "member_id",
     } as const;
-    const fields = Object.keys(input) as (keyof typeof columns)[];
-    if (!fields.length) denied(400);
+    const keys = Object.keys(input);
+    if (!keys.length) denied(400);
+    const fields = keys.filter((key): key is keyof typeof columns =>
+      Object.hasOwn(columns, key),
+    );
     const values = fields.map((key) =>
       key === "email" ? (input.email?.toLowerCase() ?? null) : input[key],
     );
     const { rows } = await ctx.c.query(
-      `UPDATE app.presence_people SET updated_at=now(),
-      ${fields.map((key, i) => `${columns[key]}=$${i + 3}`).join(",")}
+      `UPDATE app.presence_people SET updated_at=now()
+      ${fields.map((key, i) => `,${columns[key]}=$${i + 3}`).join("")}
       ${input.name === undefined ? "" : `,name_key=lower($${fields.indexOf("name") + 3})`}
-      WHERE tenant_id=$1 AND id=$2 RETURNING ${personColumns}`,
+      WHERE tenant_id=$1 AND id=$2 RETURNING id`,
       [tenantId, id, ...values],
     );
-    const person = found(rows[0]);
-    await crmAudit(ctx, "person_update", id, fields);
-    return { person };
+    found(rows[0]);
+    await updateAliases(ctx, id, input);
+    await crmAudit(ctx, "person_update", id, keys);
+    return { person: await directoryPerson(ctx.c, id) };
   });
   route("DELETE", "/people/:id", async (ctx, req) => {
     const { id } = idParam.parse(req.params);
@@ -297,16 +428,16 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       [tenantId, id],
     );
     await crmAudit(ctx, "person_link", id, ["personId", "active"]);
-    return {
-      person: found(
-        (
-          await ctx.c.query(
-            `SELECT ${personColumns} FROM app.presence_people WHERE tenant_id=$1 AND id=$2`,
-            [tenantId, targetId],
-          )
-        ).rows[0],
-      ),
-    };
+    for (const relation of [
+      "presence_person_emails",
+      "presence_person_facial_ids",
+    ]) {
+      await ctx.c.query(
+        `UPDATE app.${relation} SET person_id=$3 WHERE tenant_id=$1 AND person_id=$2`,
+        [tenantId, id, targetId],
+      );
+    }
+    return { person: await directoryPerson(ctx.c, targetId) };
   });
   route("GET", "/guests", async ({ c }, req) => {
     const { cursor } = pageParam.parse(req.query);
@@ -418,8 +549,9 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
   route("GET", "/face-clocks", async ({ c }) => ({
     rows: (
       await c.query(
-        `SELECT id,person_id AS "personId",slug,sp_day::text AS date,clock_hhmm AS at,status,attempts,last_error AS "lastError"
-      FROM app.presence_face_clock_ins WHERE tenant_id=$1 AND status NOT IN ('ok','duplicate') ORDER BY updated_at DESC LIMIT 100`,
+        `SELECT ${clockSummary} FROM app.presence_face_clock_ins WHERE tenant_id=$1
+      AND (status IN ('failed_auth','failed_request') OR (status='pending' AND last_error IS NOT NULL))
+      ORDER BY updated_at DESC,id LIMIT 20`,
         [tenantId],
       )
     ).rows,
@@ -429,16 +561,29 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
     const current = found(
       (
         await ctx.c.query(
-          "SELECT status,person_id FROM app.presence_face_clock_ins WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+          `SELECT person_id,slug,sp_day::text AS date,clock_hhmm,attempts,${retryableClock} AS retryable
+          FROM app.presence_face_clock_ins WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
           [tenantId, id],
         )
       ).rows[0],
     );
-    if (!["failed_auth", "failed_request"].includes(current.status))
-      denied(409);
-    await ctx.c.query(
-      "UPDATE app.presence_face_clock_ins SET status='pending',attempts=0,hub_status=NULL,last_error=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",
-      [tenantId, id],
+    if (!current.retryable) denied(409);
+    const result = await retryBancoFaceClock(
+      ctx,
+      current.slug,
+      current.date,
+      current.clock_hhmm,
+    );
+    const [status, lastError] =
+      result === "blocked"
+        ? ["failed_auth", "hub_403"]
+        : result === "missing"
+          ? ["failed_request", "hub_422"]
+          : [result, null];
+    const { rows } = await ctx.c.query(
+      `UPDATE app.presence_face_clock_ins SET status=$3,attempts=least(attempts+1,5),hub_status=NULL,last_error=$4,updated_at=now()
+      WHERE tenant_id=$1 AND id=$2 RETURNING ${clockSummary}`,
+      [tenantId, id, status, lastError],
     );
     await crmAudit(
       ctx,
@@ -447,7 +592,7 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       ["status"],
       id,
     );
-    return { row: { id, status: "pending" } };
+    return { row: rows[0] };
   });
   route("GET", "/history", async ({ c }, req) => {
     const input = z
@@ -628,7 +773,14 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       reasonDetail: entry?.reasonDetail ?? null,
       hostMemberName: entry?.hostMemberName ?? null,
       profile: guest ?? null,
-      personDeletable: false,
+      personDeletable:
+        entry !== null &&
+        movement.kind === "guest" &&
+        (await guestDeletable(
+          c,
+          movement.personId,
+          exit ? [entry.id, exit.id] : [entry.id],
+        )),
     };
   });
   route("PATCH", visit, async (ctx, req) => {
@@ -765,10 +917,10 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
   });
   route("DELETE", visit, async (ctx, req) => {
     const { id } = idParam.parse(req.params);
-    const { expectedExitId } = z
+    const { expectedExitId, also_delete_guest } = z
       .object({
         expectedExitId: z.uuid().nullish(),
-        also_delete_guest: z.literal(false).optional(),
+        also_delete_guest: z.boolean().optional(),
       })
       .strict()
       .parse(req.body ?? {});
@@ -776,7 +928,17 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
     const { movement, entry, exit } = await visitPair(ctx.c, id);
     if ((entry ? (exit?.id ?? null) : null) !== (expectedExitId ?? null))
       denied(409);
-    const ids = [entry?.id, exit?.id].filter(Boolean);
+    const ids = [entry?.id, exit?.id].filter(
+      (eventId): eventId is string => !!eventId,
+    );
+    if (also_delete_guest) {
+      await ctx.c.query(
+        "SELECT id FROM app.presence_people WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+        [tenantId, movement.personId],
+      );
+      if (!entry || !(await guestDeletable(ctx.c, movement.personId, ids)))
+        denied(409);
+    }
     await ctx.c.query(
       "UPDATE app.presence_haus_access_events SET presence_event_id=NULL WHERE tenant_id=$1 AND presence_event_id=ANY($2::uuid[])",
       [tenantId, ids],
@@ -785,13 +947,35 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       "DELETE FROM app.presence_events WHERE tenant_id=$1 AND id=ANY($2::uuid[])",
       [tenantId, ids],
     );
+    if (also_delete_guest) {
+      for (const relation of [
+        "presence_registered_guests",
+        "presence_person_emails",
+        "presence_person_photos",
+      ]) {
+        await ctx.c.query(
+          `DELETE FROM app.${relation} WHERE tenant_id=$1 AND person_id=$2`,
+          [tenantId, movement.personId],
+        );
+      }
+      try {
+        const { rowCount } = await ctx.c.query(
+          "DELETE FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [tenantId, movement.personId],
+        );
+        if (!rowCount) denied(409);
+      } catch (error) {
+        if ((error as { code?: string }).code === "23503") denied(409);
+        throw error;
+      }
+    }
     await crmAudit(
       ctx,
       "visit_delete",
       movement.personId,
       [],
       entry?.id ?? id,
-      "events",
+      also_delete_guest ? "events_and_guest" : "events",
     );
     return { ok: true };
   });

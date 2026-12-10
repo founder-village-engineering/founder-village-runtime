@@ -189,6 +189,56 @@ function slugs(name: string) {
       .filter(Boolean),
   );
 }
+async function recordFaceClock(
+  c: Database,
+  actor: Actor,
+  slug: string,
+  day: string,
+  value: string,
+  retry = false,
+) {
+  await lock(c, slug);
+  if (
+    !(
+      await c.query(
+        "SELECT 1 FROM app.banco_people WHERE tenant_id=$1 AND slug=$2",
+        [tenantId, slug],
+      )
+    ).rowCount
+  )
+    return "missing" as const;
+  const [before] = await entries(c, slug, day);
+  const slot = nextEntradaSlot(before);
+  if (!slot || clockedIn(before)) return "duplicate" as const;
+  if (
+    retry &&
+    slot === "entrada2" &&
+    before?.saida1 &&
+    (value <= before.saida1 ||
+      (before.entrada1 !== null && before.entrada1 > before.saida1))
+  )
+    return "duplicate" as const;
+  await save(
+    c,
+    actor,
+    slug,
+    "face_clock",
+    `Face clock in at ${value}`,
+    faceEntradaEntry(before, slot, value, day),
+    before,
+  );
+  return "ok" as const;
+}
+
+export async function retryBancoFaceClock(
+  ctx: AdminContext,
+  slug: string,
+  day: string,
+  value: string,
+) {
+  if (!slugs("BANCO_FACE_SLUGS").has(slug)) return "blocked" as const;
+  return recordFaceClock(ctx.c, admin(ctx), slug, day, value, true);
+}
 const service = async (
   db: pg.Pool,
   req: FastifyRequest,
@@ -582,23 +632,18 @@ export function registerBancoRoutes(app: FastifyInstance, db: pg.Pool) {
       const now = nowInTz();
       const day = date ?? now.date,
         value = at ?? now.time;
-      await lock(c, slug);
-      await person(c, slug);
-      const [before] = await entries(c, slug, day);
-      const slot = nextEntradaSlot(before);
-      if (!slot || clockedIn(before)) {
-        reply.code(409);
-        return { ok: true, duplicate: true };
-      }
-      await save(
+      const result = await recordFaceClock(
         c,
         { type: "face" },
         slug,
-        "face_clock",
-        `Face clock in at ${value}`,
-        faceEntradaEntry(before, slot, value, day),
-        before,
+        day,
+        value,
       );
+      if (result === "missing") denied(404);
+      if (result === "duplicate") {
+        reply.code(409);
+        return { ok: true, duplicate: true };
+      }
       reply.code(201);
       return { ok: true, slug, action, at: value, date: day, time: value };
     }),

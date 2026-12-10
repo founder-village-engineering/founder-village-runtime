@@ -3,6 +3,29 @@ use fv_config::{Config, private_write, random_secret};
 use serde_json::json;
 use std::{collections::BTreeMap, fs, path::Path};
 
+const PRESENCE_API_NAMES: &[&str] = &[
+    "HOUSE_API_KEY",
+    "HA_TO_APP_TOKEN",
+    "HA_TO_APP_HMAC_SECRET",
+    "PRESENCE_FACE_CLOCK_STAFF",
+    "DOOR_SYNC_TOKEN",
+    "DOOR_SYNC_HMAC_SECRET",
+    "PRESENCE_STRIPE_WEBHOOK_SECRET",
+    "STRIPE_PRICE_TIER_MAP",
+    "PRESENCE_SESSION_SECRET",
+    "PRESENCE_ORIGIN",
+    "WIFI_SSID",
+    "RESEND_API_KEY",
+    "PRESENCE_VISIT_EMAIL_FROM",
+    "PRESENCE_ONBOARDING_EMAIL_FROM",
+    "PRESENCE_ONBOARDING_SELFIE_BUCKET",
+    "PRESENCE_VISIT_TRUSTED_PROXY_IPS",
+    "BANCO_BOT_KEY",
+    "BANCO_BOT_SLUGS",
+    "BANCO_FACE_KEY",
+    "BANCO_FACE_SLUGS",
+];
+
 /// Merge only the runtime grants carried by the production workstation over
 /// pinned SSH. Provider provisioning credentials and private keys stay off-host.
 pub fn install_catalog(root: &Path, c: &Config, input: impl std::io::Read) -> Result<()> {
@@ -51,7 +74,8 @@ pub fn install_catalog(root: &Path, c: &Config, input: impl std::io::Read) -> Re
         !entries.is_empty()
             && entries
                 .iter()
-                .all(|(key, value)| NAMES.contains(&key.as_str())
+                .all(|(key, value)| (NAMES.contains(&key.as_str())
+                    || PRESENCE_API_NAMES.contains(&key.as_str()))
                     && !value.is_empty()
                     && !value.chars().any(char::is_control)),
         "invalid runtime catalog entries"
@@ -267,20 +291,21 @@ pub fn render(root: &Path, c: &Config) -> Result<()> {
                         | "TEAM_XAI_MODEL"
                         | "TEAM_XAI_API_KEY"
                         | "VAULTWARDEN_ADMIN_TOKEN_HASH"
-                ) || [
-                    "CF_",
-                    "CLOUDFLARE_",
-                    "BACKUP_S3_",
-                    "IMMUTABLE_",
-                    "AUDIT_",
-                    "OBJECT_",
-                    "ALERT_",
-                    "ACCESS_ADMIN_",
-                    "AGE_",
-                    "MEMBERS_",
-                ]
-                .iter()
-                .any(|prefix| key.starts_with(prefix)),
+                ) || PRESENCE_API_NAMES.contains(&key.as_str())
+                    || [
+                        "CF_",
+                        "CLOUDFLARE_",
+                        "BACKUP_S3_",
+                        "IMMUTABLE_",
+                        "AUDIT_",
+                        "OBJECT_",
+                        "ALERT_",
+                        "ACCESS_ADMIN_",
+                        "AGE_",
+                        "MEMBERS_",
+                    ]
+                    .iter()
+                    .any(|prefix| key.starts_with(prefix)),
                 "unknown external secret key"
             );
             ensure!(!value.contains(['\n', '\r']), "invalid external secret");
@@ -466,7 +491,9 @@ pub fn render(root: &Path, c: &Config) -> Result<()> {
     private_write(&dir.join("postgres/pgbackrest.conf"), pgbackrest.as_bytes())?;
     let mut api_env = serde_json::Map::new();
     for (key, value) in &e {
-        if key.starts_with("OBJECT_")
+        if PRESENCE_API_NAMES.contains(&key.as_str()) {
+            api_env.insert(key.clone(), json!(value.replace('$', "$$")));
+        } else if key.starts_with("OBJECT_")
             || key.starts_with("OTEL_")
             || key.starts_with("MEMBERS_")
             || matches!(
@@ -523,6 +550,7 @@ pub fn render(root: &Path, c: &Config) -> Result<()> {
     e.insert("BACKUP_S3_REGION".into(), c.backup.region.clone());
     let vault_admin = e.remove("VAULTWARDEN_ADMIN_TOKEN_HASH");
     let mut generated = e.clone();
+    generated.retain(|key, _| !PRESENCE_API_NAMES.contains(&key.as_str()));
     generated.insert("HASURA_JWT_CONFIG".into(), jwt.to_string());
     for (key, val) in images {
         generated.insert(format!("{}_IMAGE", key.to_uppercase()), val);
@@ -603,4 +631,79 @@ pub fn render(root: &Path, c: &Config) -> Result<()> {
         fs::set_permissions(admin_routes, fs::Permissions::from_mode(0o644))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_settings_render_to_both_api_colors_only() -> Result<()> {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = fv_config::load(&source.join("config/local.json"))?;
+        let root = std::env::temp_dir().join(format!("fv-presence-render-{}", random_secret()));
+        let result = (|| -> Result<()> {
+            fs::create_dir_all(root.join("config"))?;
+            for file in ["images.lock.json", "applications.json"] {
+                fs::copy(
+                    source.join("config").join(file),
+                    root.join("config").join(file),
+                )?;
+            }
+            fs::create_dir_all(root.join("secrets"))?;
+            let values: BTreeMap<_, _> = PRESENCE_API_NAMES
+                .iter()
+                .map(|&name| {
+                    (
+                        name,
+                        match name {
+                            "PRESENCE_FACE_CLOCK_STAFF" => r#"{"fixture":"staff"}"#,
+                            "WIFI_SSID" => "synthetic-${FV_TEST_COMPOSE_VALUE:?required}",
+                            _ => "synthetic-fixture",
+                        },
+                    )
+                })
+                .collect();
+            private_write(
+                &root.join("secrets/local.env"),
+                values
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}\n"))
+                    .collect::<String>()
+                    .as_bytes(),
+            )?;
+            init(&root, &config)?;
+            let overlay: serde_json::Value = serde_json::from_slice(&fs::read(
+                root.join(".state/local/applications.compose.json"),
+            )?)?;
+            let compose_env = fv_config::env_read(&root.join(".state/local.env"))?;
+            for (name, value) in values {
+                for color in ["api-blue", "api-green"] {
+                    assert_eq!(
+                        overlay["services"][color]["environment"][name],
+                        value.replace('$', "$$")
+                    );
+                }
+                assert!(!compose_env.contains_key(name));
+                assert!(
+                    overlay["services"]["workers"]["environment"]
+                        .get(name)
+                        .is_none()
+                );
+                assert!(
+                    overlay["services"]["hasura"]["environment"]
+                        .get(name)
+                        .is_none()
+                );
+            }
+            assert!(
+                overlay["services"]["workers"]["environment"]
+                    .get("PRESENCE_CRON_ENABLED")
+                    .is_none()
+            );
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
 }

@@ -40,7 +40,7 @@ Before cutover, configure the runtime API with the following Presence settings t
 
 By default visit rate limits use the direct peer IP and ignore forwarded headers. Set `PRESENCE_VISIT_TRUSTED_PROXY_IPS` to a comma-separated list of the immediate ingress proxy's exact IP addresses (no CIDRs) only if that proxy overwrites `X-Forwarded-For` with the verified client IP or appends the verified client IP last. The visit endpoint uses only the rightmost value and only from a listed peer. Do not list addresses shared with untrusted callers.
 
-The standard release renderer does not yet forward these Presence settings. Wire the approved settings into both API colors before cutover. Route only these API paths to the runtime; keep the `/onboarding/:token` page on the frontend with no-referrer and no-index headers. Preserve the original Host and signed request bytes at ingress. Queue consumers and traffic cutover are separate work. Keep the Convex and runtime writers from receiving the same live traffic.
+The standard release renderer forwards these optional bindings to both API colors. It does not enable Presence worker jobs; leave `PRESENCE_CRON_ENABLED` unset until cutover. Route only these API paths to the runtime; keep the `/onboarding/:token` page on the frontend with no-referrer and no-index headers. Preserve the original Host and signed request bytes at ingress. Queue consumers and traffic cutover are separate work. Keep the Convex and runtime writers from receiving the same live traffic.
 
 ## Promote and retire
 
