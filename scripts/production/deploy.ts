@@ -517,11 +517,12 @@ export async function deploy(
       p.sealed &&
       (await exists(receipt)) &&
       (await privateText(receipt)) === desired(p.manifest, frontend);
+    const runtimeReceiptExists = await exists(runtimeReceipt);
     const runtimeCurrent =
       p.sealed &&
-      (await exists(runtimeReceipt)) &&
+      runtimeReceiptExists &&
       (await privateText(runtimeReceipt)) === json(runtimeState(p.manifest));
-    if (pagesCurrent || runtimeCurrent) {
+    if (runtimeReceiptExists ? runtimeCurrent : pagesCurrent) {
       let healthy = false;
       try {
         await firewall();
