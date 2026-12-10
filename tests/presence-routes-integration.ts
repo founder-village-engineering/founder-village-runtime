@@ -71,6 +71,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     laterPaidId = `evt_${randomUUID().replaceAll("-", "")}`,
     lateOldPeriodId = `evt_${randomUUID().replaceAll("-", "")}`,
     resubscriptionId = `evt_${randomUUID().replaceAll("-", "")}`,
+    staleInvoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
     deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
   const hmac = (secret: string, value: string) =>
     createHmac("sha256", secret).update(value).digest("hex");
@@ -711,6 +712,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     );
     const deleted = {
       id: deletedId,
+      created: Math.floor(Date.now() / 1000) - 30,
       type: "customer.subscription.deleted",
       data: { object: { object: "subscription", id: subscription } },
     };
@@ -735,27 +737,44 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     );
     const renewalStart = Math.floor(Date.now() / 1000) - 60;
     const renewalEnd = renewalStart + 2592000;
-    expect(
-      await stripe({
-        ...paid,
-        id: resubscriptionId,
-        created: renewalStart,
-        data: {
-          object: {
-            ...paid.data.object,
-            lines: {
-              data: [
-                {
-                  price: { id: "price_fixture" },
-                  period: { start: renewalStart, end: renewalEnd },
-                },
-              ],
-            },
+    const renewal = {
+      ...paid,
+      id: resubscriptionId,
+      created: deleted.created + 1,
+      data: {
+        object: {
+          ...paid.data.object,
+          lines: {
+            data: [
+              {
+                price: { id: "price_fixture" },
+                period: { start: renewalStart, end: renewalEnd },
+              },
+            ],
           },
         },
+      },
+    };
+    const expiredEnd = await membershipEnd();
+    expect(
+      await stripe({
+        ...renewal,
+        id: staleInvoiceId,
+        created: deleted.created - 1,
       }),
       200,
     );
+    assert.equal(await membershipEnd(), expiredEnd);
+    assert.equal(
+      (
+        await migration.query(
+          "SELECT admission_status FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [communityId, pending.id],
+        )
+      ).rows[0].admission_status,
+      "access_expired",
+    );
+    expect(await stripe(renewal), 200);
     assert.equal(await membershipEnd(), renewalEnd * 1000);
     assert.deepEqual(
       (
@@ -829,6 +848,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
             laterPaidId,
             lateOldPeriodId,
             resubscriptionId,
+            staleInvoiceId,
             deletedId,
           ],
         ],

@@ -45,20 +45,25 @@ async function receipt(
   event: string,
   person?: string,
   price?: string,
-  appliedTerm?: { subscriptionId: string; eventCreated: number },
+  subscriptionEvent?: {
+    subscriptionId: string;
+    eventCreated: number;
+    deleted?: boolean;
+  },
 ) {
   await c.query(
     `INSERT INTO app.presence_admission_stripe_events
-     (id,tenant_id,event_id,person_ref,price_id,received_at,stripe_subscription_id,stripe_created_at)
-     VALUES ($1,$2,$3,$4,$5,now(),$6,to_timestamp($7))`,
+     (id,tenant_id,event_id,person_ref,price_id,received_at,stripe_subscription_id,stripe_created_at,subscription_deleted)
+     VALUES ($1,$2,$3,$4,$5,now(),$6,to_timestamp($7),$8)`,
     [
       randomUUID(),
       presenceTenant,
       event,
       person,
       price,
-      appliedTerm?.subscriptionId,
-      appliedTerm?.eventCreated,
+      subscriptionEvent?.subscriptionId,
+      subscriptionEvent?.eventCreated,
+      subscriptionEvent?.deleted ?? false,
     ],
   );
 }
@@ -182,14 +187,33 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
     !person ||
     (person.kind === "member" && person.admission_status === "pending_payment");
   const now = Date.now();
+  const expired =
+    person?.kind === "member" && person.admission_status === "access_expired";
+  await receipt(c, input.eventId, ref, input.priceId);
+  if (
+    expired &&
+    (
+      await c.query(
+        `SELECT 1 FROM app.presence_admission_stripe_events
+       WHERE tenant_id=$1 AND stripe_subscription_id IN ($2,$3)
+         AND subscription_deleted AND stripe_created_at IS NOT NULL
+         AND ($4::double precision IS NULL OR stripe_created_at>=to_timestamp($4)) LIMIT 1`,
+        [
+          presenceTenant,
+          person?.stripe_subscription_id,
+          input.subscriptionId,
+          input.eventCreated,
+        ],
+      )
+    ).rowCount
+  )
+    return { outcome: "recorded" as const };
   const restore =
-    person?.kind === "member" &&
-    person.admission_status === "access_expired" &&
+    expired &&
     Boolean(start && end && start.getTime() <= now && now < end.getTime()) &&
     (!keepSubscription ||
-      !person.stripe_subscription_id ||
+      !person?.stripe_subscription_id ||
       person.stripe_subscription_id === input.subscriptionId);
-  await receipt(c, input.eventId, ref, input.priceId);
   await c.query(
     `UPDATE app.presence_people SET payment_eligible=true,membership_source='stripe',updated_at=now(),
        tier=CASE WHEN $10 THEN coalesce(tier,$3) ELSE $3 END,stripe_customer_id=coalesce(stripe_customer_id,$4),
@@ -287,8 +311,8 @@ export async function queueLumaGrant(
 
 function subscription(
   db: pg.Pool,
-  input: { eventId: string; subscriptionId: string },
-  period?: { start?: number; end: number; eventCreated: number },
+  input: { eventId: string; subscriptionId: string; eventCreated: number },
+  period?: { start?: number; end: number },
 ) {
   return presenceContext(db, "stripe", true, async (c) => {
     if (await spent(c, input.eventId)) return { outcome: "duplicate" as const };
@@ -296,20 +320,26 @@ function subscription(
       await c.query<StripePerson>(
         `SELECT id,source_uuid,admission_status,facial_id,membership_starts_at,membership_ends_at
        FROM app.presence_people WHERE tenant_id=$1 AND kind='member' AND admission_status IS NOT NULL
-       AND stripe_subscription_id=$2 LIMIT 2`,
+       AND stripe_subscription_id=$2 LIMIT 2 FOR UPDATE`,
         [presenceTenant, input.subscriptionId],
       )
     ).rows;
     const [person] = people;
-    if (!person || people.length !== 1) return { outcome: "ignored" as const };
+    if (!person || people.length !== 1) {
+      if (!period)
+        await receipt(c, input.eventId, undefined, undefined, {
+          ...input,
+          deleted: true,
+        });
+      return { outcome: "ignored" as const };
+    }
     const ref = publicId(person);
     if (period) {
       const start =
         person.membership_starts_at ??
         new Date(period.start ?? period.end - 1000);
       if (period.end <= start.getTime()) return { outcome: "ignored" as const };
-      const { subscriptionId } = input;
-      const { eventCreated } = period;
+      const { subscriptionId, eventCreated } = input;
       const [anchor] = (
         await c.query<{ superseded: boolean }>(
           `SELECT stripe_created_at>=to_timestamp($3) AS superseded
@@ -339,7 +369,10 @@ function subscription(
         [presenceTenant, person.id, start, new Date(period.end)],
       );
     } else {
-      await receipt(c, input.eventId, ref);
+      await receipt(c, input.eventId, ref, undefined, {
+        ...input,
+        deleted: true,
+      });
       const expires = person.admission_status !== "access_expired";
       await c.query(
         `UPDATE app.presence_people SET membership_starts_at=CASE WHEN membership_starts_at<now() THEN membership_starts_at ELSE now()-interval '1 second' END,
@@ -393,7 +426,6 @@ export function presenceStripeStore(db: pg.Pool): PresenceStripeStore {
       subscription(db, input, {
         start: input.periodStart,
         end: input.periodEnd,
-        eventCreated: input.eventCreated,
       }),
     recordSubscriptionDeleted: (input) => subscription(db, input),
   };
@@ -465,8 +497,14 @@ export function registerPresenceStripe(
           const parsed = parseSubscriptionPayload(event);
           if (parsed.kind === "invalid") return reply.code(400).send(invalid);
           if (parsed.kind === "ignored") return undefined;
-          if (type === "customer.subscription.deleted")
-            return options.store.recordSubscriptionDeleted(parsed);
+          if (type === "customer.subscription.deleted") {
+            if (parsed.eventCreated === null)
+              return reply.code(400).send(invalid);
+            return options.store.recordSubscriptionDeleted({
+              ...parsed,
+              eventCreated: parsed.eventCreated,
+            });
+          }
           if (
             parsed.period &&
             (!parsed.status || ["active", "trialing"].includes(parsed.status))
