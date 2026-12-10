@@ -150,6 +150,27 @@ test("API preflights only registered origins and preserves denial headers", asyn
   assert.equal(allowed.statusCode, 204, allowed.body);
   assert.equal(allowed.headers["access-control-allow-origin"], origin);
   assert(!allowed.headers["access-control-allow-credentials"]);
+  for (const [path, method, expected] of [
+    ["/v1/members/access", "GET", 204],
+    ["/v1/members/admin/bounties?source=app", "DELETE", 204],
+    ["/v1/members/access", "DELETE", 403],
+    ["/v1/members/admin/unknown", "GET", 403],
+  ] as const) {
+    const response = await app.inject({
+      method: "OPTIONS",
+      url: path,
+      headers: { origin, "access-control-request-method": method },
+    });
+    assert.equal(response.statusCode, expected, path);
+    if (expected === 204) {
+      assert.equal(response.headers["access-control-allow-origin"], origin);
+      assert(
+        String(response.headers["access-control-allow-methods"])
+          .split(", ")
+          .includes(method),
+      );
+    }
+  }
   const unknown = await app.inject({
     method: "OPTIONS",
     url: "/food-deliveries",

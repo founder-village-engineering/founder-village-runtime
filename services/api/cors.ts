@@ -7,6 +7,7 @@ import {
 
 const methods = new Set(["GET", "POST", "OPTIONS"]);
 const operationsMethods = new Set([...methods, "PATCH", "PUT", "DELETE"]);
+const bountiesMethods = new Set([...methods, "DELETE"]);
 const headers = new Set([
   "authorization",
   "content-type",
@@ -15,7 +16,11 @@ const headers = new Set([
   "x-tenant-id",
 ]);
 
-function apply(reply: FastifyReply, origin: string, preflight = false) {
+function apply(
+  reply: FastifyReply,
+  origin: string,
+  preflightMethods?: Set<string>,
+) {
   reply.header("access-control-allow-origin", origin);
   reply.header(
     "access-control-expose-headers",
@@ -23,12 +28,15 @@ function apply(reply: FastifyReply, origin: string, preflight = false) {
   );
   reply.header(
     "vary",
-    preflight
+    preflightMethods
       ? "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
       : "Origin",
   );
-  if (preflight) {
-    reply.header("access-control-allow-methods", [...methods].join(", "));
+  if (preflightMethods) {
+    reply.header(
+      "access-control-allow-methods",
+      [...preflightMethods].join(", "),
+    );
     reply.header("access-control-allow-headers", [...headers].join(", "));
     reply.header("access-control-max-age", "600");
   }
@@ -39,12 +47,15 @@ export function installFrontendCors(app: FastifyInstance): void {
     const origin = request.headers.origin;
     if (!origin) return;
     if (request.method === "OPTIONS") {
+      const path = request.url.split("?", 1)[0]!;
       const allowedMethods =
-        /^\/(?:v1\/)?api\/admin\/founder-village\/(?:crm|banco)(?:[/?]|$)/.test(
-          request.url,
+        /^\/(?:v1\/)?api\/admin\/founder-village\/(?:crm|banco)(?:\/|$)/.test(
+          path,
         )
           ? operationsMethods
-          : methods;
+          : /^(?:\/v1)?\/members\/admin\/bounties$/.test(path)
+            ? bountiesMethods
+            : methods;
       const requestedMethod = request.headers["access-control-request-method"];
       const requestedHeaders = String(
         request.headers["access-control-request-headers"] ?? "",
@@ -59,11 +70,7 @@ export function installFrontendCors(app: FastifyInstance): void {
         requestedHeaders.some((value) => !headers.has(value))
       )
         denied(403);
-      apply(reply, origin, true);
-      reply.header(
-        "access-control-allow-methods",
-        [...allowedMethods].join(", "),
-      );
+      apply(reply, origin, allowedMethods);
       await reply.code(204).send();
       return reply;
     }
