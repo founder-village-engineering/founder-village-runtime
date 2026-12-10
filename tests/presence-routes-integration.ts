@@ -44,6 +44,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     wrongNonce = randomUUID();
   const invoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
     staleUpdateId = `evt_${randomUUID().replaceAll("-", "")}`,
+    shortenedUpdateId = `evt_${randomUUID().replaceAll("-", "")}`,
     deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
   const hmac = (secret: string, value: string) =>
     createHmac("sha256", secret).update(value).digest("hex");
@@ -344,15 +345,30 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       ok: true,
       duplicate: true,
     });
-    assert.equal(
+    const membershipEnd = async () =>
       (
         await migration.query(
           "SELECT membership_ends_at FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
           [communityId, pending.id],
         )
-      ).rows[0].membership_ends_at.getTime(),
-      1762592000000,
+      ).rows[0].membership_ends_at.getTime();
+    assert.equal(await membershipEnd(), 1762592000000);
+    expect(
+      await stripe({
+        ...staleUpdate,
+        id: shortenedUpdateId,
+        data: {
+          object: {
+            ...staleUpdate.data.object,
+            current_period_start: 1760000000,
+            current_period_end: 1762000000,
+            cancel_at: 1762000000,
+          },
+        },
+      }),
+      200,
     );
+    assert.equal(await membershipEnd(), 1762000000000);
     await migration.query(
       "UPDATE app.presence_onboarding_invites SET token_hash=$3,expires_at=now()+interval '1 day' WHERE tenant_id=$1 AND person_id=$2",
       [communityId, pending.id, digest(invite)],
@@ -488,7 +504,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       );
       await c.query(
         "DELETE FROM app.presence_admission_stripe_events WHERE tenant_id=$1 AND event_id=ANY($2::text[])",
-        [communityId, [invoiceId, staleUpdateId, deletedId]],
+        [communityId, [invoiceId, staleUpdateId, shortenedUpdateId, deletedId]],
       );
       await c.query(
         "DELETE FROM app.presence_admission_audits WHERE tenant_id=$1 AND person_ref=ANY($2::text[])",

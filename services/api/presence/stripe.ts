@@ -272,6 +272,8 @@ function subscription(
       if (period.end <= start.getTime()) return { outcome: "ignored" as const };
       await receipt(c, input.eventId, ref);
       if (
+        period.start !== undefined &&
+        period.start < start.getTime() &&
         person.membership_ends_at &&
         period.end < person.membership_ends_at.getTime()
       )
