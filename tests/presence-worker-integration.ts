@@ -25,6 +25,7 @@ export async function exercisePresenceWorker(
   const clock = randomUUID();
   const cutoff = latestNightlyDue(new Date());
   const commitTime = new Date(cutoff.getTime() + 300_000);
+  const renewedCutoff = new Date(cutoff.getTime() + 86_400_000);
   const addedTenant = await migration.query(
     `INSERT INTO app.tenants(id,name) VALUES($1,'Presence workers'),($2,'Other Presence') ON CONFLICT DO NOTHING RETURNING id`,
     [communityId, other],
@@ -196,6 +197,18 @@ export async function exercisePresenceWorker(
     assert.equal(await reminders("d1"), 0);
     assert.equal(new Set(sent).size, 2);
     assert(sent.every((key) => key.startsWith("presence-reminder/")));
+    await migration.query(
+      `UPDATE app.presence_people SET admission_status='access_active',active=true,membership_ends_at=$2 WHERE id=$1`,
+      [expired, renewedCutoff],
+    );
+    await migration.query(
+      "UPDATE app.presence_people SET membership_ends_at=NULL WHERE id=$1",
+      [tomorrow],
+    );
+    assert.equal(await runPresenceNightly(worker, renewedCutoff), true);
+    assert.equal(await runLumaRevoke(worker, "fixture"), true);
+    assert.equal(await runLumaRevoke(worker, "fixture"), false);
+    assert.equal(revokeRequests, 2);
   } finally {
     globalThis.fetch = oldFetch;
     await migration.query(
@@ -223,8 +236,8 @@ export async function exercisePresenceWorker(
       [[expired, valid, tomorrow, hidden]],
     );
     await migration.query(
-      "DELETE FROM app.presence_maintenance_runs WHERE tenant_id=$1 AND due_at=$2",
-      [communityId, cutoff],
+      "DELETE FROM app.presence_maintenance_runs WHERE tenant_id=$1 AND due_at=ANY($2::timestamptz[])",
+      [communityId, [cutoff, renewedCutoff]],
     );
     await migration.query("DELETE FROM app.tenants WHERE id=ANY($1::uuid[])", [
       addedTenant.rows.map((r) => r.id),

@@ -51,7 +51,7 @@ async function expire(c: pg.PoolClient, now: Date) {
      ), reset_revokes AS (
        UPDATE app.presence_luma_revokes r SET status='pending',attempts=0,updated_at=$2,
          http_status=NULL,next_attempt_at=NULL,last_error=NULL
-       FROM expired e WHERE r.tenant_id=$1 AND r.person_id=e.id AND r.status<>'declined'
+       FROM expired e WHERE r.tenant_id=$1 AND r.person_id=e.id
      ), new_revokes AS (
        INSERT INTO app.presence_luma_revokes(id,tenant_id,person_id,status,attempts,updated_at)
        SELECT gen_random_uuid(),$1,e.id,'pending',0,$2 FROM expired e
