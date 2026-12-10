@@ -28,6 +28,19 @@ const platformTables = [
   "member_check_ins",
 ];
 
+const apiWriteTables = new Set([
+  "member_access_requests",
+  "member_invites",
+  "member_access_audits",
+  "member_balance_audits",
+  "member_since_audits",
+  "member_platform_details",
+  "member_applications",
+  "member_calendar",
+  "member_bounties",
+  "member_kyc_checks",
+]);
+
 export async function exercisePlatformSchema(api: pg.Pool, migration: pg.Pool) {
   const history = () =>
     migration.query(
@@ -72,7 +85,12 @@ export async function exercisePlatformSchema(api: pg.Pool, migration: pg.Pool) {
       role.endsWith("_migrator") || role.endsWith("_api"),
       `${role}: ${relation}`,
     );
-    assert.equal(writes, role.endsWith("_migrator"), `${role}: ${relation}`);
+    assert.equal(
+      writes,
+      role.endsWith("_migrator") ||
+        (role.endsWith("_api") && apiWriteTables.has(relation)),
+      `${role}: ${relation}`,
+    );
   }
 
   const [

@@ -1,0 +1,158 @@
+import { randomUUID } from "node:crypto";
+import type pg from "pg";
+import { z } from "zod";
+import { denied } from "../../../packages/auth/index.ts";
+import { communityId } from "../../../packages/frontend-contracts/founder-village-app/members.ts";
+import { platformAccess } from "./platform-store.ts";
+
+const sessionPayload = z.object({
+  session_id: z.string().min(1).max(200),
+  url: z.url().refine((value) => {
+    const url = new URL(value);
+    return (
+      url.origin === "https://verify.didit.me" && !url.username && !url.password
+    );
+  }),
+  status: z.string().optional(),
+});
+
+const decisionPayload = z.object({ status: z.string() });
+
+async function didit<T>(
+  path: string,
+  schema: z.ZodType<T>,
+  body?: object,
+): Promise<T> {
+  const key = process.env.MEMBERS_DIDIT_API_KEY?.trim();
+  if (!key) denied(503);
+  try {
+    const response = await fetch(`https://verification.didit.me/v3${path}`, {
+      method: body ? "POST" : "GET",
+      headers: {
+        "x-api-key": key,
+        accept: "application/json",
+        "content-type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) denied(502);
+    return schema.parse(await response.json());
+  } catch {
+    denied(502);
+  }
+}
+
+function kycStatus(value: string) {
+  switch (value.trim().toLowerCase()) {
+    case "approved":
+      return "verified";
+    case "declined":
+      return "declined";
+    case "in review":
+      return "in_review";
+    case "expired":
+    case "kyc expired":
+    case "abandoned":
+      return "expired";
+    case "not started":
+      return "not_started";
+    case "in progress":
+    case "resubmitted":
+    case "awaiting user":
+      return "in_progress";
+    default:
+      return "error";
+  }
+}
+
+type Check = {
+  id: string;
+  status: string;
+  provider_session_id: string | null;
+  verified_at: Date | null;
+  last_checked_at: Date | null;
+};
+
+function publicCheck(check?: Check) {
+  return {
+    required: true,
+    status: check?.status ?? "required",
+    verifiedAt: check?.verified_at?.getTime() ?? null,
+    lastCheckedAt: check?.last_checked_at?.getTime() ?? null,
+  };
+}
+
+export async function memberKyc(
+  client: pg.PoolClient,
+  operation: "start" | "status" | "read",
+) {
+  const access = await platformAccess(client);
+  if (!access?.allowed) denied(403);
+  const { memberId } = access;
+  if (operation !== "read")
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('platform-kyc:' || $1,0))",
+      [memberId],
+    );
+  const {
+    rows: [check],
+  } = await client.query<Check>(
+    `SELECT id,status,provider_session_id,verified_at,last_checked_at FROM app.member_kyc_checks
+     WHERE tenant_id=$1 AND member_id=$2 ORDER BY required_at DESC,id DESC LIMIT 1`,
+    [communityId, memberId],
+  );
+  if (operation === "read" || check?.status === "verified")
+    return publicCheck(check);
+
+  if (operation === "status") {
+    if (!check?.provider_session_id) return publicCheck(check);
+    const { status } = await didit(
+      `/session/${encodeURIComponent(check.provider_session_id)}/decision/`,
+      decisionPayload,
+    );
+    const { rows } = await client.query<Check>(
+      `UPDATE app.member_kyc_checks SET status=$3, last_checked_at=now(), updated_at=now(),
+          verified_at=CASE WHEN $3='verified' THEN coalesce(verified_at,now()) ELSE verified_at END
+       WHERE tenant_id=$1 AND id=$2 RETURNING status,verified_at,last_checked_at`,
+      [communityId, check.id, kycStatus(status)],
+    );
+    await client.query("SELECT app.sync_member_platform_kyc($1)", [
+      communityId,
+    ]);
+    return publicCheck(rows[0]);
+  }
+
+  const workflowId = process.env.MEMBERS_DIDIT_WORKFLOW_ID?.trim();
+  if (!workflowId) denied(503);
+  const session = await didit("/session/", sessionPayload, {
+    workflow_id: workflowId,
+    vendor_data: `founder-village:${memberId}`,
+    callback: "https://foundervillage.xyz/kyc?returned=1",
+    callback_method: "both",
+    language: "en",
+  });
+  const status =
+    kycStatus(session.status ?? "Not Started") === "in_progress"
+      ? "in_progress"
+      : "not_started";
+  await client.query(
+    `INSERT INTO app.member_kyc_checks(id,tenant_id,member_id,provider,status,provider_session_id,
+        provider_workflow_id,required_at,started_at,last_checked_at)
+     VALUES($1,$2,$3,'didit',$4,$5,$6,now(),now(),now())
+     ON CONFLICT(id) DO UPDATE SET status=excluded.status,provider_session_id=excluded.provider_session_id,
+        provider_workflow_id=excluded.provider_workflow_id,started_at=coalesce(app.member_kyc_checks.started_at,now()),
+        last_checked_at=now(),updated_at=now()`,
+    [
+      check?.id ?? randomUUID(),
+      communityId,
+      memberId,
+      status,
+      session.session_id,
+      workflowId,
+    ],
+  );
+  await client.query("SELECT app.sync_member_platform_kyc($1)", [communityId]);
+  return { required: true, status, url: session.url };
+}
