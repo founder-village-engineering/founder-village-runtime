@@ -10,6 +10,7 @@ import { communityId } from "../packages/frontend-contracts/founder-village-app/
 export async function exercisePlatformRoutes(
   app: FastifyInstance,
   migration: pg.Pool,
+  database: pg.Pool,
 ) {
   const stamp = randomUUID();
   const admin = randomUUID();
@@ -86,6 +87,7 @@ export async function exercisePlatformRoutes(
   };
   const now = Date.now();
   let kycStarts = 0;
+  const connectionsInUse: number[] = [];
   const originalFetch = globalThis.fetch;
   const kycKey = process.env.MEMBERS_DIDIT_API_KEY;
   const workflow = process.env.MEMBERS_DIDIT_WORKFLOW_ID;
@@ -96,6 +98,7 @@ export async function exercisePlatformRoutes(
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin !== "https://verification.didit.me")
       return originalFetch(input, init);
+    connectionsInUse.push(database.totalCount - database.idleCount);
     if (url.pathname === "/v3/session/") {
       ++kycStarts;
       return Response.json({
@@ -286,6 +289,11 @@ export async function exercisePlatformRoutes(
       "verified",
     );
     assert.equal(kycStarts, 1);
+    assert.deepEqual(
+      connectionsInUse,
+      [0, 0],
+      "Didit calls must not hold an API database connection",
+    );
     await request(adminToken, "admin/decision", 200, {
       ...approval,
       status: "revoked",

@@ -76,7 +76,11 @@ try {
     proof.push(
       "member platform migration replay, tenant isolation and restricted role grants",
     );
-    await exercisePlatformRoutes(app, platformMigration);
+    await exercisePlatformRoutes(
+      app,
+      platformMigration,
+      namespaces[primaryApplicationId]!,
+    );
     proof.push(
       "member platform access, verified-email invitations, administrator actions, balance, calendar, bounties and provider-backed KYC",
     );

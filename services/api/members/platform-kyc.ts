@@ -4,6 +4,7 @@ import { z } from "zod";
 import { denied } from "../../../packages/auth/index.ts";
 import { communityId } from "../../../packages/frontend-contracts/founder-village-app/members.ts";
 import { platformAccess } from "./platform-store.ts";
+import { memberContext } from "./store.ts";
 
 const sessionPayload = z.object({
   session_id: z.string().min(1).max(200),
@@ -69,6 +70,7 @@ function kycStatus(value: string) {
 
 type Check = {
   id: string;
+  revision: string;
   status: string;
   provider_session_id: string | null;
   verified_at: Date | null;
@@ -84,27 +86,50 @@ function publicCheck(check?: Check) {
   };
 }
 
-export async function memberKyc(
-  client: pg.PoolClient,
-  operation: "start" | "status" | "read",
-) {
+async function loadCheck(client: pg.PoolClient) {
   const access = await platformAccess(client);
   if (!access?.allowed) denied(403);
   const { memberId } = access;
-  if (operation !== "read")
-    await client.query(
-      "SELECT pg_advisory_xact_lock(hashtextextended('platform-kyc:' || $1,0))",
-      [memberId],
-    );
   const {
     rows: [check],
   } = await client.query<Check>(
-    `SELECT id,status,provider_session_id,verified_at,last_checked_at FROM app.member_kyc_checks
+    `SELECT id,xmin::text AS revision,status,provider_session_id,verified_at,last_checked_at FROM app.member_kyc_checks
      WHERE tenant_id=$1 AND member_id=$2 ORDER BY required_at DESC,id DESC LIMIT 1`,
     [communityId, memberId],
   );
+  return { memberId, check };
+}
+
+export async function memberKyc(
+  db: pg.Pool,
+  actor: string,
+  operation: "start" | "status" | "read",
+) {
+  const { memberId, check } = await memberContext(db, actor, loadCheck);
   if (operation === "read" || check?.status === "verified")
     return publicCheck(check);
+
+  const persist = (
+    run: (client: pg.PoolClient) => Promise<ReturnType<typeof publicCheck>>,
+  ) =>
+    memberContext(db, actor, async (client) => {
+      const { rows } = await client.query<{ locked: boolean }>(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('platform-kyc:' || $1,0)) AS locked",
+        [memberId],
+      );
+      if (!rows[0]?.locked) denied(409);
+      const latest = await loadCheck(client);
+      if (latest.memberId !== memberId) denied(409);
+      if (
+        latest.check?.id !== check?.id ||
+        latest.check?.revision !== check?.revision
+      ) {
+        if (operation === "start" && latest.check?.status !== "verified")
+          denied(409);
+        return publicCheck(latest.check);
+      }
+      return run(client);
+    });
 
   if (operation === "status") {
     if (!check?.provider_session_id) return publicCheck(check);
@@ -112,16 +137,18 @@ export async function memberKyc(
       `/session/${encodeURIComponent(check.provider_session_id)}/decision/`,
       decisionPayload,
     );
-    const { rows } = await client.query<Check>(
-      `UPDATE app.member_kyc_checks SET status=$3, last_checked_at=now(), updated_at=now(),
+    return persist(async (client) => {
+      const { rows } = await client.query<Check>(
+        `UPDATE app.member_kyc_checks SET status=$3, last_checked_at=now(), updated_at=now(),
           verified_at=CASE WHEN $3='verified' THEN coalesce(verified_at,now()) ELSE verified_at END
        WHERE tenant_id=$1 AND id=$2 RETURNING status,verified_at,last_checked_at`,
-      [communityId, check.id, kycStatus(status)],
-    );
-    await client.query("SELECT app.sync_member_platform_kyc($1)", [
-      communityId,
-    ]);
-    return publicCheck(rows[0]);
+        [communityId, check.id, kycStatus(status)],
+      );
+      await client.query("SELECT app.sync_member_platform_kyc($1)", [
+        communityId,
+      ]);
+      return publicCheck(rows[0]);
+    });
   }
 
   const workflowId = process.env.MEMBERS_DIDIT_WORKFLOW_ID?.trim();
@@ -137,22 +164,26 @@ export async function memberKyc(
     kycStatus(session.status ?? "Not Started") === "in_progress"
       ? "in_progress"
       : "not_started";
-  await client.query(
-    `INSERT INTO app.member_kyc_checks(id,tenant_id,member_id,provider,status,provider_session_id,
+  return persist(async (client) => {
+    await client.query(
+      `INSERT INTO app.member_kyc_checks(id,tenant_id,member_id,provider,status,provider_session_id,
         provider_workflow_id,required_at,started_at,last_checked_at)
      VALUES($1,$2,$3,'didit',$4,$5,$6,now(),now(),now())
      ON CONFLICT(id) DO UPDATE SET status=excluded.status,provider_session_id=excluded.provider_session_id,
         provider_workflow_id=excluded.provider_workflow_id,started_at=coalesce(app.member_kyc_checks.started_at,now()),
         last_checked_at=now(),updated_at=now()`,
-    [
-      check?.id ?? randomUUID(),
+      [
+        check?.id ?? randomUUID(),
+        communityId,
+        memberId,
+        status,
+        session.session_id,
+        workflowId,
+      ],
+    );
+    await client.query("SELECT app.sync_member_platform_kyc($1)", [
       communityId,
-      memberId,
-      status,
-      session.session_id,
-      workflowId,
-    ],
-  );
-  await client.query("SELECT app.sync_member_platform_kyc($1)", [communityId]);
-  return { required: true, status, url: session.url };
+    ]);
+    return { ...publicCheck(), status, url: session.url };
+  });
 }

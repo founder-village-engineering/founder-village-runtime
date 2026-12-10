@@ -95,18 +95,17 @@ export function registerMemberPlatformRoutes(
     }),
   );
 
-  app.get("/members/kyc", (req) =>
-    context(req, (client) => memberKyc(client, "read")),
+  app.get("/members/kyc", async (req) =>
+    memberKyc(db, (await identityFor(req)).actor, "read"),
   );
-  app.post("/members/kyc", (req) =>
-    context(req, (client) => {
-      const { operation } = z
-        .object({ operation: z.enum(["start", "status"]).default("start") })
-        .strict()
-        .parse(req.body ?? {});
-      return memberKyc(client, operation);
-    }),
-  );
+  app.post("/members/kyc", async (req) => {
+    const { actor } = await identityFor(req);
+    const { operation } = z
+      .object({ operation: z.enum(["start", "status"]).default("start") })
+      .strict()
+      .parse(req.body ?? {});
+    return memberKyc(db, actor, operation);
+  });
 
   registerMemberPlatformAdmin(app, context);
 }
