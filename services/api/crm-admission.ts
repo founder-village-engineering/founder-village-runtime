@@ -11,6 +11,7 @@ import {
   type AdminContext,
 } from "./operations.ts";
 import { readPhoto } from "./crm-photos.ts";
+import { lockPresenceWrites } from "./presence/store.ts";
 
 const status = z.enum([
   "pending_payment",
@@ -206,6 +207,9 @@ export function registerAdmissionRoutes(
   ] as const) {
     route("POST", `${base}/:personId/${action}`, async (ctx, req) => {
       const { personId: id } = params.parse(req.params);
+      const reissue =
+        action === "onboarding-link" || action === "onboarding-reset";
+      if (reissue) await lockPresenceWrites(ctx.c);
       const person = found(
         (
           await ctx.c.query(
@@ -216,7 +220,7 @@ export function registerAdmissionRoutes(
           )
         ).rows[0],
       );
-      if (action === "onboarding-link" || action === "onboarding-reset") {
+      if (reissue) {
         if (
           person.onboarding_step === "done" ||
           (person.membership_ends_at &&
@@ -249,10 +253,6 @@ export function registerAdmissionRoutes(
             consent_at=NULL,consent_version=NULL,door_revision=door_revision+1,updated_at=now() WHERE tenant_id=$1 AND id=$2`,
             [tenantId, id, next],
           );
-          await ctx.c.query("SELECT app.invalidate_operations_invites($1,$2)", [
-            tenantId,
-            id,
-          ]);
           await audit(
             ctx,
             id,
@@ -261,6 +261,10 @@ export function registerAdmissionRoutes(
             next,
           );
         }
+        await ctx.c.query("SELECT app.invalidate_operations_invites($1,$2)", [
+          tenantId,
+          id,
+        ]);
         return invite(ctx, id);
       }
       const endsAt =

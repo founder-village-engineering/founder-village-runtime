@@ -271,7 +271,7 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
   if (advance) {
     const invites = await c.query(
       `UPDATE app.presence_onboarding_invites SET email_due=(email_sent_at IS NULL AND email_skipped IS NULL)
-       WHERE tenant_id=$1 AND person_id=$2`,
+       WHERE tenant_id=$1 AND person_id=$2 AND revoked_at IS NULL`,
       [presenceTenant, id],
     );
     if (!invites.rowCount)

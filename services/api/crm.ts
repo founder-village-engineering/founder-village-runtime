@@ -424,10 +424,10 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       [tenantId, id, targetId],
     );
     await ctx.c.query(
-      "UPDATE app.presence_people SET active=false,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+      "UPDATE app.presence_people SET active=false,facial_id=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",
       [tenantId, id],
     );
-    await crmAudit(ctx, "person_link", id, ["personId", "active"]);
+    await crmAudit(ctx, "person_link", id, ["personId", "active", "facialId"]);
     for (const relation of [
       "presence_person_emails",
       "presence_person_facial_ids",
@@ -488,12 +488,27 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
         )
       ).rows[0],
     );
-    if (input.firstName !== undefined || input.lastName !== undefined) {
-      const name = `${guest.firstName} ${guest.lastName}`.trim();
+    const name =
+      input.firstName !== undefined || input.lastName !== undefined
+        ? `${guest.firstName} ${guest.lastName}`.trim()
+        : null;
+    const email = input.email === undefined ? null : guest.email;
+    const phoneChanged = input.whatsapp !== undefined;
+    if (name !== null || email !== null || phoneChanged) {
       const { rowCount } = await ctx.c.query(
-        `UPDATE app.presence_people SET name=$3,full_name=$3,name_key=lower($3),updated_at=now()
+        `UPDATE app.presence_people SET
+        name=COALESCE($3,name),full_name=COALESCE($3,full_name),name_key=COALESCE(lower($3),name_key),
+        email=COALESCE($4,email),phone=CASE WHEN $5 THEN $6 ELSE phone END,
+        phone_e164=CASE WHEN $5 AND phone IS DISTINCT FROM $6 THEN NULL ELSE phone_e164 END,updated_at=now()
         WHERE tenant_id=$1 AND id=$2 AND kind='guest'`,
-        [tenantId, guest.personId, name],
+        [
+          tenantId,
+          guest.personId,
+          name,
+          email,
+          phoneChanged,
+          guest.whatsapp || null,
+        ],
       );
       if (!rowCount) denied(404);
     }
