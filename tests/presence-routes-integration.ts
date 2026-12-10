@@ -43,6 +43,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     syncId = randomUUID(),
     wrongNonce = randomUUID();
   const invoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
+    staleUpdateId = `evt_${randomUUID().replaceAll("-", "")}`,
     deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
   const hmac = (secret: string, value: string) =>
     createHmac("sha256", secret).update(value).digest("hex");
@@ -325,6 +326,33 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       )
     ).rows[0];
     assert.equal(pending.admission_status, "pending_photo");
+    const staleUpdate = {
+      id: staleUpdateId,
+      type: "customer.subscription.updated",
+      data: {
+        object: {
+          object: "subscription",
+          id: subscription,
+          status: "active",
+          current_period_start: 1757408000,
+          current_period_end: 1760086400,
+        },
+      },
+    };
+    expect(await stripe(staleUpdate), 200);
+    assert.deepEqual((await stripe(staleUpdate)).json(), {
+      ok: true,
+      duplicate: true,
+    });
+    assert.equal(
+      (
+        await migration.query(
+          "SELECT membership_ends_at FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [communityId, pending.id],
+        )
+      ).rows[0].membership_ends_at.getTime(),
+      1762592000000,
+    );
     await migration.query(
       "UPDATE app.presence_onboarding_invites SET token_hash=$3,expires_at=now()+interval '1 day' WHERE tenant_id=$1 AND person_id=$2",
       [communityId, pending.id, digest(invite)],
@@ -460,7 +488,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       );
       await c.query(
         "DELETE FROM app.presence_admission_stripe_events WHERE tenant_id=$1 AND event_id=ANY($2::text[])",
-        [communityId, [invoiceId, deletedId]],
+        [communityId, [invoiceId, staleUpdateId, deletedId]],
       );
       await c.query(
         "DELETE FROM app.presence_admission_audits WHERE tenant_id=$1 AND person_ref=ANY($2::text[])",

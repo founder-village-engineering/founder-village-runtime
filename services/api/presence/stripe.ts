@@ -271,6 +271,11 @@ function subscription(
         new Date(period.start ?? period.end - 1000);
       if (period.end <= start.getTime()) return { outcome: "ignored" as const };
       await receipt(c, input.eventId, ref);
+      if (
+        person.membership_ends_at &&
+        period.end < person.membership_ends_at.getTime()
+      )
+        return { outcome: "recorded" as const };
       await c.query(
         `UPDATE app.presence_people SET membership_starts_at=$3,membership_ends_at=$4,updated_at=now()
          WHERE tenant_id=$1 AND id=$2`,
