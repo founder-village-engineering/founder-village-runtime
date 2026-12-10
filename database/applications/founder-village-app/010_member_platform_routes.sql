@@ -22,6 +22,7 @@ END
 $$;
 
 ALTER TABLE app.member_bounties ADD COLUMN created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE app.member_kyc_checks ADD COLUMN provider_session_url text;
 
 CREATE POLICY platform_members_admin_read ON app.members FOR SELECT TO fv_founder_village_app_api
   USING (app.is_member_platform_admin(tenant_id));
