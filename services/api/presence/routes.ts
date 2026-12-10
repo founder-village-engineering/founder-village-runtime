@@ -46,7 +46,9 @@ export function registerPresenceRoutes(app: FastifyInstance, db: pg.Pool) {
     process.env.PRESENCE_ONBOARDING_ORIGIN ?? origin.origin,
   );
   const allowLocalHttp =
-    process.env.FV_ENV === "local" && onboardingOrigin.protocol === "http:";
+    process.env.FV_ENV === "local" &&
+    onboardingOrigin.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(onboardingOrigin.hostname);
   if (
     (onboardingOrigin.protocol !== "https:" && !allowLocalHttp) ||
     onboardingOrigin.origin !== onboardingOrigin.href.slice(0, -1)
