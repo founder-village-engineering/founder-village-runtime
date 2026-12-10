@@ -20,6 +20,8 @@ uses it to translate Keycloak IDs to the runtime's `issuer|subject` actor keys.
      archived export; do not substitute an email or infer verification. The
      command checks the recorded digest and ID coverage against the ledger;
      the operator must verify that the projection came from that archive.
+     Retained users from older batches are not reconciled, but their existing
+     actor links still prevent assigning the same actor to another user.
    - **Keycloak:** an object with `realm` set to `founder-village` and `users`
      containing `id`, `email` (when present), `emailVerified` (when present)
      and `enabled` from the realm's private Admin REST `GET /users` response.

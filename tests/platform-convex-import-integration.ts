@@ -71,13 +71,13 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
     label: string,
     personName: string,
     seq = 500001,
-    options: { omitMember?: boolean } = {},
+    options: { omitMember?: boolean; omitSecondaryUser?: boolean } = {},
   ) {
     const content = join(root, label);
     await mkdir(content);
     const tables = {
       _tables: [{ name: "users", id: 10001 }],
-      users,
+      users: options.omitSecondaryUser ? [users[0]] : users,
       _storage: [
         doc("blob", {
           size: blob.length,
@@ -373,6 +373,49 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
           token_balance_units: member.tokenBalanceUnits,
         },
       ],
+    );
+    const withoutUser = await fixture(
+      "without-user",
+      "Updated Fixture Person",
+      undefined,
+      { omitMember: true, omitSecondaryUser: true },
+    );
+    const final = await apply("apply", withoutUser);
+    assert.equal(final.tables.users!.retained, 1);
+    const finalSource = convexIdentitySnapshot.parse({
+      exportDigest: final.exportDigest,
+      users: [users[0]],
+      members: [],
+    });
+    const realm = keycloakIdentitySnapshot.parse({
+      realm: "founder-village",
+      users: [],
+    });
+    for (const mode of ["plan", "apply"] as const) {
+      const links = await reconcilePlatformIdentities(
+        db,
+        mode,
+        tenant,
+        finalSource,
+        realm,
+        issuer,
+      );
+      assert.deepEqual(links.totals, {
+        linked: 1,
+        pending: 0,
+        conflict: 0,
+        skipped: 0,
+        newlyLinked: 0,
+      });
+    }
+    assert.deepEqual(
+      (
+        await db.query(
+          "SELECT state FROM app.platform_import_identities WHERE tenant_id = $1 AND source_user_id = $2",
+          [tenant, id("phone-only")],
+        )
+      ).rows,
+      [{ state: "pending" }],
     );
   } finally {
     await rm(root, { recursive: true, force: true });

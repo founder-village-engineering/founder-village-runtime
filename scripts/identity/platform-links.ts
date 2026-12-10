@@ -106,22 +106,21 @@ export async function reconcilePlatformIdentities(
       throw new IdentityReconciliationError(
         "The export digest must match one import batch for this tenant.",
       );
-    const { rows: links } = await client.query<Link & { batch_id: string }>(
+    const { rows: allLinks } = await client.query<Link & { batch_id: string }>(
       `SELECT source_user_id, state, actor, batch_id
        FROM app.platform_import_identities
        WHERE tenant_id = $1 ORDER BY source_user_id`,
       [tenant],
     );
+    const links = allLinks.filter(
+      (link) => link.batch_id === batch.rows[0]!.id,
+    );
     if (
       links.length !== sourceUsers.size ||
-      links.some(
-        (link) =>
-          !sourceUsers.has(link.source_user_id) ||
-          (link.state === "pending" && link.batch_id !== batch.rows[0]!.id),
-      )
+      links.some((link) => !sourceUsers.has(link.source_user_id))
     )
       throw new IdentityReconciliationError(
-        "Source users do not cover the tenant ledger or pending rows belong to a different batch.",
+        "Source users do not cover the tenant ledger for the selected batch.",
       );
     const { rows: mappedMembers } = await client.query<
       Member & { source_id: string; source_table: string }
@@ -164,7 +163,7 @@ export async function reconcilePlatformIdentities(
       [tenant],
     );
     const memberByActor = new Map(occupied.map((row) => [row.actor, row.id]));
-    const claimed = new Set(links.map((link) => link.actor));
+    const claimed = new Set(allLinks.map((link) => link.actor));
     const report = {
       mode,
       totals: {
