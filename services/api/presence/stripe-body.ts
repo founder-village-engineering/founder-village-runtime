@@ -6,7 +6,6 @@ export type AdmissionTier = (typeof TIERS)[number];
 
 export type PresenceStripeInvoiceInput = {
   eventId: string;
-  eventCreated?: number;
   priceId?: string;
   tier?: AdmissionTier;
   customerId?: string;
@@ -297,7 +296,6 @@ export function parseInvoicePaidPayload(
 
   return {
     eventId,
-    eventCreated: unixSeconds(root.created) ?? undefined,
     ...(priceId ? { priceId } : {}),
     ...(resolved ? { tier: resolved.tier } : {}),
     ...(customerId ? { customerId } : {}),

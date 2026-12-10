@@ -39,10 +39,14 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
   const stripeName = `Synthetic Stripe ${randomUUID()}`;
   const customer = `cus_${randomUUID().replaceAll("-", "")}`;
   const subscription = `sub_${randomUUID().replaceAll("-", "")}`;
+  const importedPersonId = randomUUID();
+  const importedSubscription = `sub_${randomUUID().replaceAll("-", "")}`;
   const eventUid = randomUUID(),
     syncId = randomUUID(),
     wrongNonce = randomUUID();
   const invoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
+    importedReceiptId = `evt_${randomUUID().replaceAll("-", "")}`,
+    importedUpdateId = `evt_${randomUUID().replaceAll("-", "")}`,
     staleUpdateId = `evt_${randomUUID().replaceAll("-", "")}`,
     shortenedUpdateId = `evt_${randomUUID().replaceAll("-", "")}`,
     laterCancellationId = `evt_${randomUUID().replaceAll("-", "")}`,
@@ -314,7 +318,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
 
     const paid = {
       id: invoiceId,
-      created: 1760000100,
+      created: 1760000300,
       type: "invoice.paid",
       data: {
         object: {
@@ -359,18 +363,42 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
         },
       },
     };
+    await transaction(migration, async (c) => {
+      await c.query(
+        `INSERT INTO app.presence_people
+         (id,tenant_id,name,name_key,kind,active,admission_status,stripe_subscription_id,membership_starts_at,membership_ends_at)
+         VALUES ($1,$2,'Synthetic imported member',$1::uuid::text,'member',false,'pending_photo',$3,to_timestamp(1760000000),to_timestamp(1762592000))`,
+        [importedPersonId, communityId, importedSubscription],
+      );
+      await c.query(
+        `INSERT INTO app.presence_admission_stripe_events
+         (id,tenant_id,event_id,person_ref,received_at) VALUES ($1,$2,$3,$4,now())`,
+        [randomUUID(), communityId, importedReceiptId, importedPersonId],
+      );
+    });
+    expect(
+      await stripe({
+        ...staleUpdate,
+        id: importedUpdateId,
+        data: {
+          object: { ...staleUpdate.data.object, id: importedSubscription },
+        },
+      }),
+      200,
+    );
+    const membershipEnd = async (id = pending.id) =>
+      (
+        await migration.query(
+          "SELECT membership_ends_at FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [communityId, id],
+        )
+      ).rows[0].membership_ends_at.getTime();
+    assert.equal(await membershipEnd(importedPersonId), 1762592000000);
     expect(await stripe(staleUpdate), 200);
     assert.deepEqual((await stripe(staleUpdate)).json(), {
       ok: true,
       duplicate: true,
     });
-    const membershipEnd = async () =>
-      (
-        await migration.query(
-          "SELECT membership_ends_at FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
-          [communityId, pending.id],
-        )
-      ).rows[0].membership_ends_at.getTime();
     assert.equal(await membershipEnd(), 1762592000000);
     expect(
       await stripe({
@@ -528,8 +556,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     await transaction(migration, async (c) => {
       const ids = (
         await c.query<{ id: string }>(
-          "SELECT id FROM app.presence_people WHERE tenant_id=$1 AND (email=$2 OR stripe_customer_id=$3 OR id=$4)",
-          [communityId, guestEmail, customer, personId],
+          "SELECT id FROM app.presence_people WHERE tenant_id=$1 AND (email=$2 OR stripe_customer_id=$3 OR id IN ($4,$5))",
+          [communityId, guestEmail, customer, personId, importedPersonId],
         )
       ).rows.map(({ id }) => id);
       await c.query(
@@ -550,6 +578,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
           communityId,
           [
             invoiceId,
+            importedReceiptId,
+            importedUpdateId,
             staleUpdateId,
             shortenedUpdateId,
             laterCancellationId,

@@ -24,7 +24,6 @@ type StripePerson = Person & {
   admission_status: string | null;
   tier: string | null;
   stripe_customer_id: string | null;
-  stripe_subscription_id: string | null;
   membership_starts_at: Date | null;
   membership_ends_at: Date | null;
 };
@@ -81,7 +80,7 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
   if (await spent(c, input.eventId)) return { outcome: "duplicate" as const };
   const found = (
     await c.query<StripePerson & { matched_email: boolean }>(
-      `SELECT p.id,p.source_uuid,p.kind,p.admission_status,p.tier,p.stripe_customer_id,p.stripe_subscription_id,p.membership_ends_at,
+      `SELECT p.id,p.source_uuid,p.kind,p.admission_status,p.tier,p.stripe_customer_id,p.membership_ends_at,
        (coalesce(lower(p.email)=$3,false) OR EXISTS (
         SELECT 1 FROM app.presence_person_emails e WHERE e.tenant_id=p.tenant_id AND e.person_id=p.id AND lower(e.email)=$3
        )) AS matched_email FROM app.presence_people p WHERE p.tenant_id=$1 AND (
@@ -181,22 +180,7 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
   const advance =
     !person ||
     (person.kind === "member" && person.admission_status === "pending_payment");
-  const termSubscription = keepSubscription
-    ? (person?.stripe_subscription_id ?? input.subscriptionId)
-    : input.subscriptionId;
-  await receipt(
-    c,
-    input.eventId,
-    ref,
-    input.priceId,
-    end &&
-      !keepTerm &&
-      termSubscription &&
-      termSubscription === input.subscriptionId &&
-      input.eventCreated !== undefined
-      ? { subscriptionId: termSubscription, eventCreated: input.eventCreated }
-      : undefined,
-  );
+  await receipt(c, input.eventId, ref, input.priceId);
   await c.query(
     `UPDATE app.presence_people SET payment_eligible=true,membership_source='stripe',updated_at=now(),
        tier=CASE WHEN $10 THEN coalesce(tier,$3) ELSE $3 END,stripe_customer_id=coalesce(stripe_customer_id,$4),
@@ -282,7 +266,7 @@ function subscription(
     if (await spent(c, input.eventId)) return { outcome: "duplicate" as const };
     const people = (
       await c.query<StripePerson>(
-        `SELECT id,source_uuid,admission_status,facial_id,membership_starts_at
+        `SELECT id,source_uuid,admission_status,facial_id,membership_starts_at,membership_ends_at
        FROM app.presence_people WHERE tenant_id=$1 AND kind='member' AND admission_status IS NOT NULL
        AND stripe_subscription_id=$2 LIMIT 2`,
         [presenceTenant, input.subscriptionId],
@@ -298,13 +282,21 @@ function subscription(
       if (period.end <= start.getTime()) return { outcome: "ignored" as const };
       const { subscriptionId } = input;
       const { eventCreated } = period;
-      const superseded = (
-        await c.query(
-          `SELECT 1 FROM app.presence_admission_stripe_events
-           WHERE tenant_id=$1 AND stripe_subscription_id=$2 AND stripe_created_at>=to_timestamp($3) LIMIT 1`,
+      const [anchor] = (
+        await c.query<{ superseded: boolean }>(
+          `SELECT stripe_created_at>=to_timestamp($3) AS superseded
+           FROM app.presence_admission_stripe_events
+           WHERE tenant_id=$1 AND stripe_subscription_id=$2 AND stripe_created_at IS NOT NULL
+           ORDER BY stripe_created_at DESC LIMIT 1`,
           [presenceTenant, subscriptionId, eventCreated],
         )
-      ).rowCount;
+      ).rows;
+      const superseded =
+        anchor?.superseded ??
+        (period.start !== undefined &&
+          period.start < start.getTime() &&
+          person.membership_ends_at !== null &&
+          period.end < person.membership_ends_at.getTime());
       await receipt(
         c,
         input.eventId,
