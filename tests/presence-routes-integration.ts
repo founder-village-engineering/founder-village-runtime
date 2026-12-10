@@ -45,6 +45,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
   const invoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
     staleUpdateId = `evt_${randomUUID().replaceAll("-", "")}`,
     shortenedUpdateId = `evt_${randomUUID().replaceAll("-", "")}`,
+    laterCancellationId = `evt_${randomUUID().replaceAll("-", "")}`,
+    earlierCancellationId = `evt_${randomUUID().replaceAll("-", "")}`,
     deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
   const hmac = (secret: string, value: string) =>
     createHmac("sha256", secret).update(value).digest("hex");
@@ -312,6 +314,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
 
     const paid = {
       id: invoiceId,
+      created: 1760000100,
       type: "invoice.paid",
       data: {
         object: {
@@ -344,6 +347,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     assert.equal(pending.admission_status, "pending_photo");
     const staleUpdate = {
       id: staleUpdateId,
+      created: 1760000000,
       type: "customer.subscription.updated",
       data: {
         object: {
@@ -372,6 +376,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       await stripe({
         ...staleUpdate,
         id: shortenedUpdateId,
+        created: 1760000200,
         data: {
           object: {
             ...staleUpdate.data.object,
@@ -384,6 +389,28 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       200,
     );
     assert.equal(await membershipEnd(), 1762000000000);
+    const cancellation = (id: string, created: number, end: number) => ({
+      ...staleUpdate,
+      id,
+      created,
+      data: {
+        object: {
+          ...staleUpdate.data.object,
+          current_period_start: 1760000000,
+          current_period_end: end,
+          cancel_at: end,
+        },
+      },
+    });
+    expect(
+      await stripe(cancellation(laterCancellationId, 1760000400, 1762200000)),
+      200,
+    );
+    expect(
+      await stripe(cancellation(earlierCancellationId, 1760000300, 1762100000)),
+      200,
+    );
+    assert.equal(await membershipEnd(), 1762200000000);
     await migration.query(
       "UPDATE app.presence_onboarding_invites SET token_hash=$3,expires_at=now()+interval '1 day' WHERE tenant_id=$1 AND person_id=$2",
       [communityId, pending.id, digest(invite)],
@@ -519,7 +546,17 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       );
       await c.query(
         "DELETE FROM app.presence_admission_stripe_events WHERE tenant_id=$1 AND event_id=ANY($2::text[])",
-        [communityId, [invoiceId, staleUpdateId, shortenedUpdateId, deletedId]],
+        [
+          communityId,
+          [
+            invoiceId,
+            staleUpdateId,
+            shortenedUpdateId,
+            laterCancellationId,
+            earlierCancellationId,
+            deletedId,
+          ],
+        ],
       );
       await c.query(
         "DELETE FROM app.presence_admission_audits WHERE tenant_id=$1 AND person_ref=ANY($2::text[])",

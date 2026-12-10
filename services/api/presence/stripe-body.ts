@@ -6,6 +6,7 @@ export type AdmissionTier = (typeof TIERS)[number];
 
 export type PresenceStripeInvoiceInput = {
   eventId: string;
+  eventCreated?: number;
   priceId?: string;
   tier?: AdmissionTier;
   customerId?: string;
@@ -18,6 +19,7 @@ export type PresenceStripeInvoiceInput = {
 
 export type PresenceStripeSubscriptionUpdatedInput = {
   eventId: string;
+  eventCreated: number;
   subscriptionId: string;
   periodEnd: number;
   periodStart?: number;
@@ -295,6 +297,7 @@ export function parseInvoicePaidPayload(
 
   return {
     eventId,
+    eventCreated: unixSeconds(root.created) ?? undefined,
     ...(priceId ? { priceId } : {}),
     ...(resolved ? { tier: resolved.tier } : {}),
     ...(customerId ? { customerId } : {}),
@@ -332,6 +335,7 @@ type ParsedSubscription =
   | {
       kind: "ok";
       eventId: string;
+      eventCreated: number | null;
       subscriptionId: string;
       status: string | null;
       period: { start: number | null; end: number } | null;
@@ -352,6 +356,7 @@ export function parseSubscriptionPayload(body: unknown): ParsedSubscription {
   return {
     kind: "ok",
     eventId,
+    eventCreated: unixSeconds(root.created),
     subscriptionId,
     status,
     period: subscriptionPeriodMs(subscription),

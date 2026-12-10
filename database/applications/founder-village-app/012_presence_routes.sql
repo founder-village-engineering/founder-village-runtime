@@ -8,6 +8,13 @@ $$;
 REVOKE ALL ON FUNCTION app.presence_route(uuid, text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.presence_route(uuid, text[]) TO fv_founder_village_app_api;
 
+ALTER TABLE app.presence_admission_stripe_events
+  ADD COLUMN stripe_subscription_id text,
+  ADD COLUMN stripe_created_at timestamptz;
+CREATE INDEX presence_stripe_events_subscription_created
+  ON app.presence_admission_stripe_events(tenant_id, stripe_subscription_id, stripe_created_at)
+  WHERE stripe_created_at IS NOT NULL;
+
 DO $$
 DECLARE
   binding record;
