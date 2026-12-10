@@ -4,6 +4,7 @@ import {
   originAllowed,
   registeredOrigin,
 } from "../../packages/frontends/index.ts";
+import { applicationId } from "../../packages/frontend-contracts/founder-village-app/index.ts";
 
 declare module "fastify" {
   interface FastifyContextConfig {
@@ -14,6 +15,12 @@ declare module "fastify" {
 const methods = new Set(["GET", "POST", "OPTIONS"]);
 const operationsMethods = new Set([...methods, "PATCH", "PUT", "DELETE"]);
 const bountiesMethods = new Set([...methods, "DELETE"]);
+const operationsPath =
+  /^\/(?:v1\/)?api\/admin\/founder-village\/(?:crm|banco)(?:\/|$)/;
+const platformOrigins = new Set([
+  "https://founder-village.klausos.com",
+  "https://foundervillage.xyz",
+]);
 const headers = new Set([
   "authorization",
   "content-type",
@@ -53,16 +60,15 @@ export function installFrontendCors(app: FastifyInstance): void {
     if (request.routeOptions.config?.presenceSameOrigin) return;
     const origin = request.headers.origin;
     if (!origin) return;
+    const path = request.url.split("?", 1)[0]!;
+    const operations = operationsPath.test(path);
+    const platform = platformOrigins.has(origin) && operations;
     if (request.method === "OPTIONS") {
-      const path = request.url.split("?", 1)[0]!;
-      const allowedMethods =
-        /^\/(?:v1\/)?api\/admin\/founder-village\/(?:crm|banco)(?:\/|$)/.test(
-          path,
-        )
-          ? operationsMethods
-          : /^(?:\/v1)?\/members\/admin\/bounties$/.test(path)
-            ? bountiesMethods
-            : methods;
+      const allowedMethods = operations
+        ? operationsMethods
+        : /^(?:\/v1)?\/members\/admin\/bounties$/.test(path)
+          ? bountiesMethods
+          : methods;
       const requestedMethod = request.headers["access-control-request-method"];
       const requestedHeaders = String(
         request.headers["access-control-request-headers"] ?? "",
@@ -71,7 +77,7 @@ export function installFrontendCors(app: FastifyInstance): void {
         .map((value) => value.trim().toLowerCase())
         .filter(Boolean);
       if (
-        !registeredOrigin(origin, request.url) ||
+        (!platform && !registeredOrigin(origin, request.url)) ||
         typeof requestedMethod !== "string" ||
         !allowedMethods.has(requestedMethod.toUpperCase()) ||
         requestedHeaders.some((value) => !headers.has(value))
@@ -84,7 +90,8 @@ export function installFrontendCors(app: FastifyInstance): void {
     const application = request.headers["x-application-id"];
     if (
       typeof application !== "string" ||
-      !originAllowed(application, origin, request.url)
+      (!(platform && application === applicationId) &&
+        !originAllowed(application, origin, request.url))
     )
       denied(403);
     apply(reply, origin);

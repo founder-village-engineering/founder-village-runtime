@@ -13,8 +13,8 @@ import { adminContext, found, idParam, tenantId } from "./operations.ts";
 
 const limit = 300 * 1024;
 const types = ["image/jpeg", "image/png", "image/webp"];
-const options = () => ({
-  Bucket: secret("OBJECT_BUCKET"),
+const options = (bucket?: string) => ({
+  Bucket: bucket || secret("OBJECT_BUCKET"),
   client: new S3Client({
     region: secret("OBJECT_REGION"),
     endpoint: secret("OBJECT_ENDPOINT"),
@@ -38,8 +38,8 @@ export function validPhoto(mime: string, bytes: Uint8Array) {
         data.toString("ascii", 0, 4) === "RIFF" &&
         data.toString("ascii", 8, 12) === "WEBP";
 }
-export async function readPhoto(key: string) {
-  const { Bucket, client } = options();
+export async function readPhoto(key: string, bucket?: string) {
+  const { Bucket, client } = options(bucket);
   try {
     const result = await client.send(
       new GetObjectCommand({ Bucket, Key: key }),
@@ -84,7 +84,10 @@ export function registerCrmPhotos(
       ).rows[0],
     );
     const { mime, body } = await readPhoto(object_key);
-    reply.header("cache-control", "no-store").type(mime);
+    reply
+      .header("cache-control", "private, no-store")
+      .header("x-content-type-options", "nosniff")
+      .type(mime);
     return body;
   });
   route("DELETE", path, async (ctx, req) => {
@@ -149,7 +152,7 @@ export function registerCrmPhotos(
           [randomUUID(), tenantId, id, key, mime],
         );
         await crmAudit(ctx, "photo_update", id, ["photoVersion"]);
-        return person;
+        return { personId: id, ...person };
       }),
     );
   });

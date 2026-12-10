@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import type pg from "pg";
 import { localToken, oidcActor } from "../packages/auth/index.ts";
@@ -21,11 +22,40 @@ export async function exerciseOperations(
   const ownerActor = oidcActor(secret("OIDC_ISSUER"), owner);
   const memberActor = oidcActor(secret("OIDC_ISSUER"), member);
   const slug = "r10-" + randomUUID().slice(0, 12);
+  const retrySlug = slug + "-retry";
+  const images = new Map<string, Buffer>();
+  const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const storage = createServer(async (req, res) => {
+    const key = req.url!.split("?", 1)[0]!;
+    if (req.method === "PUT") {
+      const parts: Buffer[] = [];
+      for await (const chunk of req) parts.push(chunk);
+      images.set(key, Buffer.concat(parts));
+      res.end();
+    } else if (req.method === "GET" && images.has(key)) {
+      const body = images.get(key)!;
+      res.setHeader("content-type", "image/jpeg");
+      res.setHeader("content-length", body.length);
+      res.end(body);
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  await new Promise<void>((resolve) => storage.listen(0, "127.0.0.1", resolve));
+  const address = storage.address();
+  assert(address && typeof address !== "string");
   const settings = {
     BANCO_BOT_KEY: "synthetic-bot-fixture-not-for-use",
     BANCO_FACE_KEY: "synthetic-face-fixture-not-for-use",
     BANCO_BOT_SLUGS: slug,
-    BANCO_FACE_SLUGS: slug,
+    BANCO_FACE_SLUGS: [slug, retrySlug].join(","),
+    OBJECT_BUCKET: "test-directory",
+    OBJECT_REGION: "us-east-1",
+    OBJECT_ENDPOINT: `http://127.0.0.1:${address.port}`,
+    OBJECT_ACCESS_KEY: randomUUID(),
+    OBJECT_SECRET_KEY: randomUUID(),
+    PRESENCE_ONBOARDING_SELFIE_BUCKET: "test-selfies",
     PRESENCE_ONBOARDING_ORIGIN: "https://synthetic.fv.test",
   };
   const original = Object.fromEntries(
@@ -95,6 +125,7 @@ export async function exerciseOperations(
         url,
         payload,
         headers: override,
+        remoteAddress: "127.0.0.2",
       });
       assert.equal(
         response.statusCode,
@@ -117,8 +148,54 @@ export async function exerciseOperations(
     const { person } = await call("POST", crm + "/people", 201, {
       name: "Synthetic person",
       kind: "member",
+      email: "primary@example.test",
+      emailAliases: ["ALTERNATE@example.test"],
+      facialAliases: ["synthetic-directory-face"],
     });
     personIds.push(person.id);
+    assert.equal(person.personId, person.id);
+    assert.deepEqual(person.emailAliases, ["alternate@example.test"]);
+    assert.deepEqual(person.facialAliases, ["synthetic-directory-face"]);
+    assert.equal(person.hasPhoto, false);
+    const { people } = await call(
+      "GET",
+      crm + "/people?q=Synthetic%20person",
+      200,
+    );
+    assert(
+      people.some(
+        (p: { personId: string; emailAliases: string[] }) =>
+          p.personId === person.id &&
+          p.emailAliases.includes("alternate@example.test"),
+      ),
+    );
+    const updated = await call("PATCH", crm + "/people/" + person.id, 200, {
+      emailAliases: [],
+      facialAliases: [],
+    });
+    assert.deepEqual(updated.person.emailAliases, []);
+    assert.deepEqual(updated.person.facialAliases, []);
+    const photoUrl = crm + "/people/" + person.id + "/photo";
+    for (const version of [1, 2]) {
+      const uploaded = await app.inject({
+        method: "POST",
+        url: photoUrl,
+        payload: image,
+        headers: { ...headers, "content-type": "image/jpeg" },
+      });
+      assert.equal(uploaded.statusCode, 200, uploaded.body);
+      assert.equal(uploaded.json().photoVersion, version);
+    }
+    const download = await app.inject({
+      method: "GET",
+      url: photoUrl,
+      headers,
+    });
+    assert.equal(download.statusCode, 200, download.body);
+    assert.deepEqual(download.rawPayload, image);
+    await call("DELETE", photoUrl, 200);
+    await call("GET", photoUrl, 404);
+    assert.equal(images.size, 2);
     await call("POST", crm + "/checkin", 404, {
       personId: otherPerson,
       type: "in",
@@ -139,6 +216,12 @@ export async function exerciseOperations(
       personId: person.id,
       type: "out",
     });
+    assert(
+      (await call("GET", crm + "/agora", 200)).rows.some(
+        (event: { id: string; type: string }) =>
+          event.id === exit.id && event.type === "out",
+      ),
+    );
     const followingId = randomUUID();
     const checkout = Date.parse(exit.at);
     await migration.query(
@@ -180,13 +263,32 @@ export async function exerciseOperations(
       also_delete_guest: false,
     });
     assert.equal((await call("GET", historyUrl, 200)).event_total, 0);
+    await call("POST", banco + "/people", 200, {
+      slug: retrySlug,
+      name: "Synthetic retry staff",
+      dailyTargetMinutes: 480,
+      startDate: historyDate,
+    });
     await migration.query(
       `INSERT INTO app.presence_face_clock_ins
        (id,tenant_id,event_uid,person_id,facial_id,slug,sp_day,clock_hhmm,status,attempts,hub_status,last_error,created_at,updated_at)
        VALUES ($1,$2,$1::uuid::text,$3,'synthetic-face',$4,$5,'10:00','failed_request',5,422,'hub_422',now(),now())`,
-      [faceClock, tenantId, person.id, slug, historyDate],
+      [faceClock, tenantId, person.id, retrySlug, historyDate],
     );
-    await call("POST", crm + "/face-clocks/" + faceClock + "/retry", 200);
+    assert(
+      (await call("GET", crm + "/face-clocks", 200)).rows.some(
+        (clock: { id: string; retryable: boolean }) =>
+          clock.id === faceClock && clock.retryable,
+      ),
+    );
+    const retried = await call(
+      "POST",
+      crm + "/face-clocks/" + faceClock + "/retry",
+      200,
+    );
+    assert.equal(retried.row.status, "ok");
+    assert.equal(retried.row.retryable, false);
+    assert.equal(retried.row.clockHhmm, "10:00");
     assert.deepEqual(
       (
         await migration.query(
@@ -194,7 +296,15 @@ export async function exerciseOperations(
           [faceClock],
         )
       ).rows[0],
-      { status: "pending", attempts: 0, hub_status: null, last_error: null },
+      { status: "ok", attempts: 5, hub_status: null, last_error: null },
+    );
+    await call("POST", crm + "/face-clocks/" + faceClock + "/retry", 409);
+    assert.equal(
+      (await migration.query(
+        "SELECT left(entrada1::text,5) AS entrada FROM app.banco_entries WHERE tenant_id=$1 AND person_slug=$2 AND entry_date=$3",
+        [tenantId, retrySlug, historyDate],
+      )).rows[0].entrada,
+      "10:00",
     );
     const { person: guest } = await call("POST", crm + "/people", 201, {
       name: "Synthetic guest",
@@ -248,6 +358,32 @@ export async function exerciseOperations(
     );
     assert.equal(filtered.event_total, 1);
     assert.ok(filtered.areas.includes("crowded"));
+    assert.equal((await call("GET", guestVisit, 200)).personDeletable, true);
+    const aliasId = randomUUID();
+    await migration.query(
+      "INSERT INTO app.presence_person_facial_ids(id,tenant_id,person_id,facial_id) VALUES($1,$2,$3,'synthetic-protected-face')",
+      [aliasId, tenantId, guest.id],
+    );
+    try {
+      assert.equal((await call("GET", guestVisit, 200)).personDeletable, false);
+      await call("DELETE", guestVisit, 409, { also_delete_guest: true });
+    } finally {
+      await migration.query(
+        "DELETE FROM app.presence_person_facial_ids WHERE id=$1",
+        [aliasId],
+      );
+    }
+    await call("DELETE", guestVisit, 200, { also_delete_guest: true });
+    await call("GET", guestVisit, 404);
+    assert.equal(
+      (
+        await migration.query(
+          "SELECT 1 FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [tenantId, guest.id],
+        )
+      ).rowCount,
+      0,
+    );
     const { person: admit, url } = await call(
       "POST",
       crm + "/memberships",
@@ -260,6 +396,17 @@ export async function exerciseOperations(
         endsAt: null,
       },
     );
+    const listing = await call(
+      "GET",
+      crm + "/memberships?status=pending_photo",
+      200,
+    );
+    const listed = listing.page.find(
+      (row: { personId: string }) => row.personId === admit.id,
+    );
+    assert.equal(listed.paymentEligible, true);
+    assert.equal(listed.doorStatus, "not_confirmed");
+    assert.equal(typeof listed.startsAt, "number");
     personIds.push(admit.id);
     assert.equal(new URL(url).pathname.split("/")[1], "onboarding");
     await call(
@@ -277,6 +424,41 @@ export async function exerciseOperations(
       ).rows,
       [{ current: false }, { current: true }],
     );
+    images.set("/test-selfies/synthetic-review", image);
+    await migration.query(
+      "UPDATE app.presence_people SET admission_status='photo_review',selfie_object_key='synthetic-review' WHERE tenant_id=$1 AND id=$2",
+      [tenantId, admit.id],
+    );
+    const review = (
+      await call("GET", crm + "/memberships/photo-review", 200)
+    ).page.find((row: { personId: string }) => row.personId === admit.id);
+    assert.equal(
+      (await app.inject({ method: "GET", url: review.url })).statusCode,
+      401,
+    );
+    const selfie = await app.inject({
+      method: "GET",
+      url: review.url,
+      headers,
+    });
+    assert.equal(selfie.statusCode, 200, selfie.body);
+    assert.deepEqual(selfie.rawPayload, image);
+    const decision = crm + `/memberships/${admit.id}/photo-review`;
+    await call("POST", decision, 409, {
+      revision: review.revision + 1,
+      decision: "reject",
+    });
+    assert.equal(
+      (
+        await call("POST", decision, 200, {
+          revision: review.revision,
+          decision: "reject",
+        })
+      ).person.status,
+      "pending_photo",
+    );
+    await call("GET", review.url, 404);
+    assert(images.has("/test-selfies/synthetic-review"));
     const staged = await call("POST", atlas + "/imports", 200, {
       fileName: "synthetic-atlas.json",
       payload: JSON.stringify({
@@ -299,12 +481,13 @@ export async function exerciseOperations(
       200,
       { personId: person.id, overwrite: false },
     );
-    await call(
+    const duplicate = await call(
       "POST",
       atlas + "/import-rows/" + detail.rows[1].rowId + "/match",
       409,
       { personId: person.id, overwrite: false },
     );
+    assert.equal(duplicate.state, "duplicate");
     await call(
       "POST",
       atlas + "/import-rows/" + detail.rows[1].rowId + "/match",
@@ -321,6 +504,26 @@ export async function exerciseOperations(
         .notes,
       "Imported synthetic notes",
     );
+    const nextImport = await call("POST", atlas + "/imports", 200, {
+      fileName: "synthetic-overwrite.json",
+      payload: JSON.stringify({
+        m: { gamma: { notes: "New synthetic notes" } },
+      }),
+    });
+    const nextDetail = await call(
+      "GET",
+      atlas + "/imports/" + nextImport.importId,
+      200,
+    );
+    const matchUrl =
+      atlas + "/import-rows/" + nextDetail.rows[0].rowId + "/match";
+    const conflict = await call("POST", matchUrl, 409, {
+      personId: person.id,
+      overwrite: false,
+    });
+    assert.equal(conflict.state, "conflict");
+    assert.equal(conflict.existing.notes, "Imported synthetic notes");
+    await call("POST", matchUrl, 200, { personId: person.id, overwrite: true });
     await call("POST", banco + "/people", 200, {
       slug,
       name: "Synthetic staff",
@@ -389,6 +592,10 @@ export async function exerciseOperations(
       ).rows.map((entry) => [entry.action, entry.actor]),
       [
         "person_create",
+        "person_update",
+        "photo_update",
+        "photo_update",
+        "photo_update",
         "visit_create",
         "visit_update",
         "visit_create",
@@ -399,6 +606,7 @@ export async function exerciseOperations(
       ].map((action) => [action, ownerActor]),
     );
   } finally {
+    storage.close();
     for (const [key, value] of Object.entries(original))
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -433,6 +641,7 @@ export async function exerciseOperations(
         "presence_events",
         "presence_onboarding_invites",
         "presence_registered_guests",
+        "presence_person_photos",
       ])
         await c.query(
           `DELETE FROM app.${table} WHERE tenant_id=$1 AND person_id=ANY($2::uuid[])`,
@@ -448,8 +657,8 @@ export async function exerciseOperations(
         );
       for (const table of ["banco_audits", "banco_entries", "banco_people"])
         await c.query(
-          `DELETE FROM app.${table} WHERE tenant_id=$1 AND ${table === "banco_people" ? "slug" : "person_slug"}=$2`,
-          [tenantId, slug],
+          `DELETE FROM app.${table} WHERE tenant_id=$1 AND ${table === "banco_people" ? "slug" : "person_slug"}=ANY($2::text[])`,
+          [tenantId, [slug, retrySlug]],
         );
       await c.query(
         "DELETE FROM app.presence_people WHERE (tenant_id=$1 AND id=ANY($2::uuid[])) OR tenant_id=$3",

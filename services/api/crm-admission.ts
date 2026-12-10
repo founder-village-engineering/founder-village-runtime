@@ -1,7 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { denied, hash } from "../../packages/auth/index.ts";
-import { secret } from "../../packages/database/index.ts";
 import type { CrmHandler } from "./crm.ts";
 import {
   found,
@@ -37,7 +36,12 @@ const end = z
   .nullable();
 const params = z.object({ personId: z.uuid() });
 const summary =
-  'id,name,email,tier,admission_status AS status,membership_source AS source,membership_starts_at AS "startsAt",membership_ends_at AS "endsAt",door_revision AS revision';
+  'id,id AS "personId",name,email,tier,admission_status AS status,membership_source AS source,membership_source AS "membershipSource",(extract(epoch from membership_starts_at)*1000)::float8 AS "startsAt",(extract(epoch from membership_ends_at)*1000)::float8 AS "endsAt",door_revision AS revision';
+
+const invitability = `onboarding_step IS DISTINCT FROM 'done' AND (membership_ends_at IS NULL OR membership_ends_at>now())
+  AND (admission_status IS NULL OR admission_status IN ('pending_photo','photo_review','door_enrollment_pending','id_sync_pending','access_active'))`;
+
+const selfieBucket = () => process.env.PRESENCE_ONBOARDING_SELFIE_BUCKET;
 
 async function audit(
   ctx: AdminContext,
@@ -55,7 +59,11 @@ async function invite(ctx: AdminContext, id: string) {
   const token = Array.from({ length: 2 }, () =>
     randomBytes(32).toString("base64url"),
   ).join(".");
-  const origin = new URL(secret("PRESENCE_ONBOARDING_ORIGIN"));
+  const origin = new URL(
+    process.env.PRESENCE_ONBOARDING_ORIGIN ??
+      process.env.PRESENCE_ORIGIN ??
+      "https://foundervillage.xyz",
+  );
   if (
     origin.protocol !== "https:" &&
     !(process.env.FV_ENV === "local" && origin.protocol === "http:")
@@ -67,11 +75,13 @@ async function invite(ctx: AdminContext, id: string) {
     "text",
     `Olá! Aqui está seu link de onboarding Founder Village: ${url}`,
   );
+  const expiresAt = Date.now() + 7 * 86400 * 1000;
   await ctx.c.query(
-    "INSERT INTO app.presence_onboarding_invites(id,tenant_id,person_id,token_hash,expires_at,created_at,email_due) VALUES($1,$2,$3,$4,now()+interval '7 days',now(),false)",
-    [randomUUID(), tenantId, id, hash(token)],
+    `INSERT INTO app.presence_onboarding_invites(id,tenant_id,person_id,token_hash,expires_at,created_at,email_due)
+     VALUES($1,$2,$3,$4,$5,now(),false)`,
+    [randomUUID(), tenantId, id, hash(token), new Date(expiresAt)],
   );
-  return { url, whatsappUrl: whatsappUrl.href };
+  return { personId: id, url, whatsappUrl: whatsappUrl.href, expiresAt };
 }
 
 export function registerAdmissionRoutes(
@@ -85,7 +95,16 @@ export function registerAdmissionRoutes(
     const result = page(
       (
         await c.query(
-          `SELECT ${summary} FROM app.presence_people WHERE tenant_id=$1 AND kind='member'
+          `SELECT ${summary},coalesce(payment_eligible,false) AS "paymentEligible",onboarding_step AS "onboardingStep",
+      coalesce((SELECT a.status FROM app.member_access a WHERE (a.tenant_id,a.member_id)=(p.tenant_id,p.member_id)),CASE WHEN member_id IS NULL THEN 'not_linked' ELSE 'linked' END) AS "accountStatus",
+      (${invitability}) AS "canInvite",
+      (${invitability} AND NOT active AND facial_id IS NULL AND door_confirmed_at IS NULL
+        AND coalesce(admission_status,'') NOT IN ('id_sync_pending','access_active')) AS "canReset",
+      CASE (SELECT j.change FROM app.presence_door_access_jobs j WHERE (j.tenant_id,j.person_id)=(p.tenant_id,p.id) AND j.status='pending' ORDER BY j.updated_at DESC LIMIT 1)
+        WHEN 'restored' THEN 'restore_pending' WHEN 'removed' THEN 'removal_pending'
+        ELSE CASE WHEN active AND admission_status='access_active' AND door_confirmed_at IS NOT NULL AND facial_id IS NOT NULL
+          THEN 'confirmed' ELSE 'not_confirmed' END END AS "doorStatus"
+      FROM app.presence_people p WHERE tenant_id=$1 AND kind='member'
       AND ($2::uuid IS NULL OR id>$2) AND ($3::text IS NULL OR admission_status=$3) AND ($4::text IS NULL OR tier=$4)
       ORDER BY id LIMIT 26`,
           [
@@ -171,7 +190,7 @@ export function registerAdmissionRoutes(
     );
     const issued = [];
     for (const { id, name, email } of result.page)
-      issued.push({ personId: id, name, email, ...(await invite(ctx, id)) });
+      issued.push({ name, email, ...(await invite(ctx, id)) });
     return {
       page: issued,
       isDone: !result.cursor,
@@ -242,7 +261,7 @@ export function registerAdmissionRoutes(
             next,
           );
         }
-        return { personId: id, ...(await invite(ctx, id)) };
+        return invite(ctx, id);
       }
       const endsAt =
         action === "expire"
@@ -311,7 +330,7 @@ export function registerAdmissionRoutes(
     const { cursor } = pageParam.parse(req.query);
     const result = page(
       (
-        await c.query(
+        await c.query<{ id: string; revision: number }>(
           `SELECT ${summary} FROM app.presence_people WHERE tenant_id=$1 AND admission_status='photo_review'
       AND selfie_object_key IS NOT NULL AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 16`,
           [tenantId, cursor ?? null],
@@ -320,7 +339,10 @@ export function registerAdmissionRoutes(
       15,
     );
     return {
-      page: result.page.map((p) => ({ ...p, personId: p.id })),
+      page: result.page.map((p) => ({
+        ...p,
+        url: `/api/admin/founder-village/crm/memberships/${p.id}/photo-review?revision=${p.revision}`,
+      })),
       isDone: !result.cursor,
       continueCursor: result.cursor,
     };
@@ -339,8 +361,14 @@ export function registerAdmissionRoutes(
         )
       ).rows[0],
     );
-    const { mime, body } = await readPhoto(photo.selfie_object_key);
-    reply.header("cache-control", "no-store").type(mime);
+    const { mime, body } = await readPhoto(
+      photo.selfie_object_key,
+      selfieBucket(),
+    );
+    reply
+      .header("cache-control", "private, no-store")
+      .header("x-content-type-options", "nosniff")
+      .type(mime);
     return body;
   });
   route("POST", review, async (ctx, req) => {
@@ -369,7 +397,8 @@ export function registerAdmissionRoutes(
     const approve = decision === "approve";
     if (
       approve &&
-      (await readPhoto(photo.selfie_object_key)).mime !== "image/jpeg"
+      (await readPhoto(photo.selfie_object_key, selfieBucket())).mime !==
+        "image/jpeg"
     )
       denied(409);
     const next = approve ? "door_enrollment_pending" : "pending_photo";

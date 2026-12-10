@@ -222,4 +222,38 @@ test("API preflights only registered origins and preserves denial headers", asyn
   });
   assert.equal(crossed.statusCode, 403);
   assert(!crossed.headers["access-control-allow-origin"]);
+  const crm = "/api/admin/founder-village/crm/people";
+  for (const platform of [
+    "https://founder-village.klausos.com",
+    "https://foundervillage.xyz",
+  ]) {
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url: crm,
+      headers: {
+        origin: platform,
+        "access-control-request-method": "PATCH",
+        "access-control-request-headers":
+          "authorization, content-type, x-application-id, x-tenant-id",
+      },
+    });
+    assert.equal(preflight.statusCode, 204);
+    assert.equal(preflight.headers["access-control-allow-origin"], platform);
+    for (const [url, application, status] of [
+      [crm, applicationId, 401],
+      [crm, "founder-village-team", 403],
+      ["/v1/team/tenants", applicationId, 403],
+    ] as const) {
+      const response = await app.inject({
+        method: "GET",
+        url,
+        headers: { origin: platform, "x-application-id": application },
+      });
+      assert.equal(response.statusCode, status);
+      assert.equal(
+        response.headers["access-control-allow-origin"],
+        status === 401 ? platform : undefined,
+      );
+    }
+  }
 });
