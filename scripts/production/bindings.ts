@@ -39,6 +39,15 @@ export const hostOptional = [
   "ALERT_WEBHOOK_URL",
   "TEAM_XAI_MODEL",
   "TEAM_XAI_API_KEY",
+  "PRESENCE_CRON_ENABLED",
+  "PRESENCE_LUMA_API_KEY",
+  "LUMA_TIER_NOMADIC",
+  "LUMA_TIER_RESIDENCE",
+  "LUMA_TIER_FELLOW",
+  "BANCO_FACE_KEY",
+  "AUTH_RESEND_KEY",
+  "RESEND_API_KEY",
+  "PRESENCE_MEMBERSHIP_EMAIL_FROM",
 ] as const;
 
 export const operatorRequired = [

@@ -429,6 +429,8 @@ test("A machine generates a complete private production profile and reuses trust
     OIDC_AUDIENCE: "api",
     FV_APP_OIDC_CLIENT_ID: "app-client",
     OIDC_MFA_ACR: "urn:test:mfa",
+    PRESENCE_CRON_ENABLED: "true",
+    PRESENCE_LUMA_API_KEY: randomUUID(),
     FV_BOOTSTRAP_IPV4: "192.0.2.20",
     BACKUP_S3_ENDPOINT: "https://s3.example.test",
     BACKUP_S3_BUCKET: "primary",
@@ -644,6 +646,11 @@ test("A machine generates a complete private production profile and reuses trust
   assert.equal(first.manifest.backup.mode, "workstation");
   assert.equal(first.manifest.backup.immutable_copy_confirmed, false);
   assert.equal(first.runtime.BACKUP_S3_KEY, undefined);
+  assert.equal(first.runtime.PRESENCE_CRON_ENABLED, "true");
+  assert.equal(
+    first.runtime.PRESENCE_LUMA_API_KEY,
+    inputs.PRESENCE_LUMA_API_KEY,
+  );
   assert.equal(
     first.manifest.auth.frontend_client_ids["founder-village-app"],
     "app-client",

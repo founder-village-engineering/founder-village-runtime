@@ -3,6 +3,18 @@ use fv_config::{Config, private_write, random_secret};
 use serde_json::json;
 use std::{collections::BTreeMap, fs, path::Path};
 
+const PRESENCE_WORKER_BINDINGS: &[&str] = &[
+    "PRESENCE_CRON_ENABLED",
+    "PRESENCE_LUMA_API_KEY",
+    "LUMA_TIER_NOMADIC",
+    "LUMA_TIER_RESIDENCE",
+    "LUMA_TIER_FELLOW",
+    "BANCO_FACE_KEY",
+    "AUTH_RESEND_KEY",
+    "RESEND_API_KEY",
+    "PRESENCE_MEMBERSHIP_EMAIL_FROM",
+];
+
 /// Merge only the runtime grants carried by the production workstation over
 /// pinned SSH. Provider provisioning credentials and private keys stay off-host.
 pub fn install_catalog(root: &Path, c: &Config, input: impl std::io::Read) -> Result<()> {
@@ -51,7 +63,8 @@ pub fn install_catalog(root: &Path, c: &Config, input: impl std::io::Read) -> Re
         !entries.is_empty()
             && entries
                 .iter()
-                .all(|(key, value)| NAMES.contains(&key.as_str())
+                .all(|(key, value)| (NAMES.contains(&key.as_str())
+                    || PRESENCE_WORKER_BINDINGS.contains(&key.as_str()))
                     && !value.is_empty()
                     && !value.chars().any(char::is_control)),
         "invalid runtime catalog entries"
@@ -267,20 +280,21 @@ pub fn render(root: &Path, c: &Config) -> Result<()> {
                         | "TEAM_XAI_MODEL"
                         | "TEAM_XAI_API_KEY"
                         | "VAULTWARDEN_ADMIN_TOKEN_HASH"
-                ) || [
-                    "CF_",
-                    "CLOUDFLARE_",
-                    "BACKUP_S3_",
-                    "IMMUTABLE_",
-                    "AUDIT_",
-                    "OBJECT_",
-                    "ALERT_",
-                    "ACCESS_ADMIN_",
-                    "AGE_",
-                    "MEMBERS_",
-                ]
-                .iter()
-                .any(|prefix| key.starts_with(prefix)),
+                ) || PRESENCE_WORKER_BINDINGS.contains(&key.as_str())
+                    || [
+                        "CF_",
+                        "CLOUDFLARE_",
+                        "BACKUP_S3_",
+                        "IMMUTABLE_",
+                        "AUDIT_",
+                        "OBJECT_",
+                        "ALERT_",
+                        "ACCESS_ADMIN_",
+                        "AGE_",
+                        "MEMBERS_",
+                    ]
+                    .iter()
+                    .any(|prefix| key.starts_with(prefix)),
                 "unknown external secret key"
             );
             ensure!(!value.contains(['\n', '\r']), "invalid external secret");
@@ -478,6 +492,11 @@ pub fn render(root: &Path, c: &Config) -> Result<()> {
         }
     }
     let mut worker_env = serde_json::Map::new();
+    for &key in PRESENCE_WORKER_BINDINGS {
+        if let Some(value) = e.get(key) {
+            worker_env.insert(key.into(), json!(value));
+        }
+    }
     let mut hasura_env = serde_json::Map::new();
     for a in &apps {
         let key = a.id.replace('-', "_").to_uppercase();
