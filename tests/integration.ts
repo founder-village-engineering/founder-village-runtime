@@ -24,6 +24,7 @@ import { exerciseTeam } from "./team-integration.ts";
 import { exerciseMembers } from "./members-integration.ts";
 import { exercisePlatformSchema } from "./platform-schema-integration.ts";
 import { exercisePresenceSchema } from "./presence-schema-integration.ts";
+import { exercisePresenceWorker } from "./presence-worker-integration.ts";
 import { exerciseAtlasBancoSchema } from "./atlas-banco-schema-integration.ts";
 import { exercisePlatformIdentities } from "./platform-identities-integration.ts";
 if (!local()) throw new Error("Integration fixtures are local-only");
@@ -85,6 +86,15 @@ try {
     proof.push(
       "Presence people, events and admission migration replay, tenant isolation and restricted role grants",
     );
+    const presenceWorker = pool("WORKER_FOUNDER_VILLAGE_APP_DATABASE_URL");
+    try {
+      await exercisePresenceWorker(presenceWorker, platformMigration);
+      proof.push(
+        "Presence worker scheduling, tenant isolation, and provider queues",
+      );
+    } finally {
+      await presenceWorker.end();
+    }
     await exerciseAtlasBancoSchema(
       namespaces[primaryApplicationId]!,
       platformMigration,
