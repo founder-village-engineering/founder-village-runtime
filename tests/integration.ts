@@ -26,6 +26,7 @@ import { exercisePlatformSchema } from "./platform-schema-integration.ts";
 import { exercisePresenceSchema } from "./presence-schema-integration.ts";
 import { exercisePresenceWorker } from "./presence-worker-integration.ts";
 import { exerciseAtlasBancoSchema } from "./atlas-banco-schema-integration.ts";
+import { exerciseOperations } from "./operations-integration.ts";
 import { exercisePlatformIdentities } from "./platform-identities-integration.ts";
 import { exercisePlatformConvexImport } from "./platform-convex-import-integration.ts";
 import { exercisePlatformRoutes } from "./platform-routes-integration.ts";
@@ -103,6 +104,10 @@ try {
     );
     proof.push(
       "Members Atlas and Banco de Horas migration replay, tenant isolation and restricted role grants",
+    );
+    await exerciseOperations(app, platformMigration);
+    proof.push(
+      "CRM audit and history, Atlas explicit matching, Banco machine keys and transactional clocks",
     );
     await exercisePlatformIdentities(
       namespaces[primaryApplicationId]!,

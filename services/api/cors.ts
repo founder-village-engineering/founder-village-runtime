@@ -6,6 +6,8 @@ import {
 } from "../../packages/frontends/index.ts";
 
 const methods = new Set(["GET", "POST", "OPTIONS"]);
+const operationsMethods = new Set([...methods, "PATCH", "PUT", "DELETE"]);
+const bountiesMethods = new Set([...methods, "DELETE"]);
 const headers = new Set([
   "authorization",
   "content-type",
@@ -45,11 +47,15 @@ export function installFrontendCors(app: FastifyInstance): void {
     const origin = request.headers.origin;
     if (!origin) return;
     if (request.method === "OPTIONS") {
-      const allowedMethods = /^(?:\/v1)?\/members\/admin\/bounties$/.test(
-        request.url.split("?", 1)[0]!,
-      )
-        ? new Set([...methods, "DELETE"])
-        : methods;
+      const path = request.url.split("?", 1)[0]!;
+      const allowedMethods =
+        /^\/(?:v1\/)?api\/admin\/founder-village\/(?:crm|banco)(?:\/|$)/.test(
+          path,
+        )
+          ? operationsMethods
+          : /^(?:\/v1)?\/members\/admin\/bounties$/.test(path)
+            ? bountiesMethods
+            : methods;
       const requestedMethod = request.headers["access-control-request-method"];
       const requestedHeaders = String(
         request.headers["access-control-request-headers"] ?? "",
