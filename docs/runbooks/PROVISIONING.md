@@ -160,6 +160,6 @@ Require `firewall_rules_match: true` and `public_inbound_closed: true`. Confirm 
 | Legacy S3 audit archive | `AUDIT_ENDPOINT`, `AUDIT_REGION`, `AUDIT_BUCKET`, `AUDIT_ACCESS_KEY`, `AUDIT_SECRET_KEY`. |
 | Files | `OBJECT_ENDPOINT`, `OBJECT_REGION`, `OBJECT_BUCKET`, `OBJECT_ACCESS_KEY`, `OBJECT_SECRET_KEY`. |
 | Alerts | `ALERT_WEBHOOK_URL` for an independent HTTPS receiver. |
-| Members payments | `MEMBERS_*` credentials are scoped to the API service. |
+| Member platform | `MEMBERS_*` credentials are scoped to the API service. To enable Didit KYC, configure `MEMBERS_DIDIT_API_KEY` and `MEMBERS_DIDIT_WORKFLOW_ID` in the private environment catalog. |
 
 Use one private catalog per environment. Test actual storage retention locks, deletion denial, encryption, signed uploads, and recovery credentials. The installer checks available space against the actual artifact and unpacked file sizes before staging the generation. Monitor headroom on the 40 GB VM for upgrades, both application colors, PostgreSQL WAL, and temporary backup transfers. Preserve all runtime volumes and usable recovery points during capacity work.

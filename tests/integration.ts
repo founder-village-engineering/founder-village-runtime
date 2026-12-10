@@ -27,6 +27,7 @@ import { exercisePresenceSchema } from "./presence-schema-integration.ts";
 import { exerciseAtlasBancoSchema } from "./atlas-banco-schema-integration.ts";
 import { exercisePlatformIdentities } from "./platform-identities-integration.ts";
 import { exercisePlatformConvexImport } from "./platform-convex-import-integration.ts";
+import { exercisePlatformRoutes } from "./platform-routes-integration.ts";
 if (!local()) throw new Error("Integration fixtures are local-only");
 process.env.FV_LOCAL_AUTH_FIXTURES = "1";
 const db = pool(),
@@ -106,6 +107,14 @@ try {
     );
     proof.push(
       "Convex ZIP rollback, upsert replay, reference and object reconciliation",
+    );
+    await exercisePlatformRoutes(
+      app,
+      platformMigration,
+      namespaces[primaryApplicationId]!,
+    );
+    proof.push(
+      "member platform access, verified-email invitations, administrator actions, balance, calendar, bounties and provider-backed KYC",
     );
   } finally {
     await platformMigration.end();
