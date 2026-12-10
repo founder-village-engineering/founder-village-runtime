@@ -1,0 +1,495 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import type pg from "pg";
+import { api as runtimeApi } from "../services/api/app.ts";
+import { communityId } from "../packages/frontend-contracts/founder-village-app/members.ts";
+import { transaction } from "../packages/database/index.ts";
+
+export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
+  const key = () => `synthetic-${randomUUID()}`;
+  const face = randomUUID();
+  const staffSlug = key();
+  const config = {
+    PRESENCE_ORIGIN: "https://presence.example.test",
+    HOUSE_API_KEY: key(),
+    HA_TO_APP_TOKEN: key(),
+    HA_TO_APP_HMAC_SECRET: key(),
+    PRESENCE_FACE_CLOCK_STAFF: JSON.stringify({ [face]: staffSlug }),
+    DOOR_SYNC_TOKEN: key(),
+    DOOR_SYNC_HMAC_SECRET: key(),
+    PRESENCE_STRIPE_WEBHOOK_SECRET: key(),
+    PRESENCE_SESSION_SECRET: key(),
+    STRIPE_PRICE_TIER_MAP: JSON.stringify({ price_fixture: "nomadic" }),
+    RESEND_API_KEY: "",
+    PRESENCE_ONBOARDING_EMAIL_FROM: "",
+    PRESENCE_VISIT_EMAIL_FROM: "",
+  };
+  const prior = new Map(
+    Object.keys(config).map((name) => [name, process.env[name]]),
+  );
+  Object.assign(process.env, config);
+  const app = await runtimeApi({ "founder-village-app": api });
+  const origin = {
+    host: "presence.example.test",
+    origin: config.PRESENCE_ORIGIN,
+  };
+  const house = { authorization: `Bearer ${config.HOUSE_API_KEY}` };
+  const guestEmail = `${randomUUID()}@example.test`;
+  const personName = `Synthetic Presence ${randomUUID()}`;
+  const stripeName = `Synthetic Stripe ${randomUUID()}`;
+  const customer = `cus_${randomUUID().replaceAll("-", "")}`;
+  const subscription = `sub_${randomUUID().replaceAll("-", "")}`;
+  const eventUid = randomUUID(),
+    syncId = randomUUID(),
+    wrongNonce = randomUUID();
+  const invoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
+    deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
+  const hmac = (secret: string, value: string) =>
+    createHmac("sha256", secret).update(value).digest("hex");
+  const digest = (value: string) =>
+    createHash("sha256").update(value).digest("hex");
+  const invite = `${"A".repeat(20)}.${randomUUID().replaceAll("-", "")}`;
+  const stripe = (payload: object) => {
+    const raw = JSON.stringify(payload),
+      stamp = Math.floor(Date.now() / 1000);
+    return app.inject({
+      method: "POST",
+      url: "/api/presence/stripe/webhook",
+      payload: raw,
+      headers: {
+        host: origin.host,
+        "content-type": "application/json",
+        "stripe-signature": `t=${stamp},v1=${hmac(config.PRESENCE_STRIPE_WEBHOOK_SECRET, `${stamp}.${raw}`)}`,
+      },
+    });
+  };
+  const nonces: string[] = [wrongNonce];
+  const door = (url: string, payload?: string, nonce = randomUUID()) => {
+    nonces.push(nonce);
+    const method = payload === undefined ? "GET" : "POST",
+      time = String(Math.floor(Date.now() / 1000));
+    return app.inject({
+      method,
+      url,
+      payload,
+      headers: {
+        host: origin.host,
+        authorization: `Bearer ${config.DOOR_SYNC_TOKEN}`,
+        "content-type": "application/json",
+        "x-door-timestamp": time,
+        "x-door-nonce": nonce,
+        "x-door-signature": `sha256=${hmac(config.DOOR_SYNC_HMAC_SECRET, [time, nonce, method, url, digest(payload ?? "")].join("\n"))}`,
+      },
+    });
+  };
+  const expect = (
+    response: { statusCode: number; body: string },
+    status: number,
+  ) => assert.equal(response.statusCode, status, response.body);
+  let personId: string | undefined;
+  try {
+    expect(await app.inject({ url: "/api/presence/health" }), 200);
+    expect(await app.inject({ url: "/api/presence" }), 401);
+    expect(
+      await app.inject({
+        method: "POST",
+        url: "/api/events",
+        headers: house,
+        payload: "not JSON",
+      }),
+      400,
+    );
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/members",
+      headers: house,
+      payload: { nome: personName, id_facial: face, tipo: "staff" },
+    });
+    expect(created, 201);
+    personId = created.json().member.id;
+    const changed = await app.inject({
+      method: "PUT",
+      url: `/api/members/${face}`,
+      headers: house,
+      payload: { notas: "Fixture" },
+    });
+    expect(changed, 200);
+    assert.equal(changed.json().member.notes, "Fixture");
+    assert.equal(
+      (await app.inject({ url: `/api/members/${face}`, headers: house })).json()
+        .id,
+      personId,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          url: "/api/members?kind=staff&active=true",
+          headers: house,
+        })
+      )
+        .json()
+        .some((p: { id: string }) => p.id === personId),
+      true,
+    );
+    expect(
+      await app.inject({
+        url: `/api/people/${personId}/photo`,
+        headers: house,
+      }),
+      404,
+    );
+    const event = {
+      facial_id: face,
+      type: "entry",
+      external_id: `house:${eventUid}`,
+    };
+    const entry = await app.inject({
+      method: "POST",
+      url: "/api/events",
+      headers: house,
+      payload: event,
+    });
+    expect(entry, 200);
+    assert.equal(entry.json().inside, true);
+    assert.equal(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/events",
+          headers: house,
+          payload: event,
+        })
+      ).json().duplicate,
+      true,
+    );
+    assert.equal(
+      (await app.inject({ url: "/api/presence", headers: house }))
+        .json()
+        .inside.some((p: { id: string }) => p.id === personId),
+      true,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          url: `/api/events?person_id=${personId}`,
+          headers: house,
+        })
+      ).json().events.length,
+      1,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          url: `/api/stats?person_id=${personId}`,
+          headers: house,
+        })
+      ).json().totals.visits,
+      1,
+    );
+
+    const haus = { authorization: `Bearer ${config.HA_TO_APP_TOKEN}` };
+    expect(
+      await app.inject({ url: "/api/haus/v1/health", headers: haus }),
+      200,
+    );
+    const occurred = new Date(Date.now() - 3 * 3600 * 1000)
+      .toISOString()
+      .replace("Z", "-03:00");
+    const access = JSON.stringify({
+      event_uid: eventUid,
+      occurred_at: occurred,
+      source: "idface",
+      decision: "granted",
+      door_opened: true,
+      person: { type: "member", person_id: face, name: personName },
+      credential: "face",
+      action: "entry",
+      device_id: "fixture",
+      raw: { secret: "not persisted" },
+    });
+    const postAccess = (signature: string) =>
+      app.inject({
+        method: "POST",
+        url: "/api/haus/v1/access-events",
+        payload: access,
+        headers: {
+          ...haus,
+          "content-type": "application/json",
+          "x-haus-signature": `sha256=${signature}`,
+        },
+      });
+    expect(await postAccess("0".repeat(64)), 401);
+    expect(await postAccess(hmac(config.HA_TO_APP_HMAC_SECRET, access)), 201);
+    expect(await postAccess(hmac(config.HA_TO_APP_HMAC_SECRET, access)), 409);
+    assert.equal(
+      (
+        await migration.query(
+          "SELECT raw->'raw'->>'secret' AS secret FROM app.presence_haus_access_events WHERE tenant_id=$1 AND event_uid=$2",
+          [communityId, eventUid],
+        )
+      ).rows[0].secret,
+      "redacted",
+    );
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT slug, status FROM app.presence_face_clock_ins WHERE tenant_id=$1 AND event_uid=$2",
+          [communityId, eventUid],
+        )
+      ).rows,
+      [{ slug: staffSlug, status: "pending" }],
+    );
+
+    const doorPath = "/api/haus/v1/door-sync";
+    expect(await door(`${doorPath}/health`, undefined, wrongNonce), 200);
+    expect(await door(`${doorPath}/health`, undefined, wrongNonce), 401);
+    expect(await door(`${doorPath}/changes`), 200);
+    const roster = {
+      sync_id: syncId,
+      enrolled: null,
+      roster: [{ presence_id: personId, door_user_id: face, email: null }],
+    };
+    const reconciled = await door(doorPath, JSON.stringify(roster));
+    expect(reconciled, 200);
+    assert.equal(reconciled.json().unchanged, 1);
+    assert.deepEqual(
+      (await door(doorPath, JSON.stringify(roster))).json(),
+      reconciled.json(),
+    );
+    expect(
+      await door(doorPath, JSON.stringify({ ...roster, roster: [] })),
+      409,
+    );
+
+    const visit = {
+      intent: "register",
+      email: guestEmail,
+      returning: false,
+      first_name: "Fixture",
+      last_name: "Guest",
+      reason: "day_pass",
+    };
+    const postVisit = (
+      payload: object,
+      headers: Record<string, string> = origin,
+    ) => app.inject({ method: "POST", url: "/api/visita", headers, payload });
+    expect(
+      await postVisit(visit, {
+        ...origin,
+        origin: "https://unrelated.example.test",
+      }),
+      403,
+    );
+    const checked = await postVisit(visit);
+    expect(checked, 200);
+    assert.equal(checked.json().duplicate, false);
+    assert.match(
+      String(checked.headers["set-cookie"]),
+      /HttpOnly; SameSite=Lax; Secure/,
+    );
+    assert.equal((await postVisit(visit)).json().duplicate, true);
+    assert.deepEqual(
+      (await postVisit({ intent: "lookup", email: guestEmail })).json(),
+      { ok: true, next: "reason" },
+    );
+
+    const paid = {
+      id: invoiceId,
+      type: "invoice.paid",
+      data: {
+        object: {
+          customer,
+          customer_email: `${customer}@example.test`,
+          customer_name: stripeName,
+          subscription,
+          lines: {
+            data: [
+              {
+                price: { id: "price_fixture" },
+                period: { start: 1760000000, end: 1762592000 },
+              },
+            ],
+          },
+        },
+      },
+    };
+    expect(await stripe(paid), 200);
+    assert.deepEqual((await stripe(paid)).json(), {
+      ok: true,
+      duplicate: true,
+    });
+    const pending = (
+      await migration.query(
+        "SELECT id,admission_status FROM app.presence_people WHERE tenant_id=$1 AND stripe_customer_id=$2",
+        [communityId, customer],
+      )
+    ).rows[0];
+    assert.equal(pending.admission_status, "pending_photo");
+    await migration.query(
+      "UPDATE app.presence_onboarding_invites SET token_hash=$3,expires_at=now()+interval '1 day' WHERE tenant_id=$1 AND person_id=$2",
+      [communityId, pending.id, digest(invite)],
+    );
+    const onboard = (action: string, input?: object, cookie?: string) =>
+      app.inject({
+        method: "POST",
+        url: "/api/onboarding",
+        headers: { ...origin, ...(cookie ? { cookie } : {}) },
+        payload: { token: invite, action, input },
+      });
+    assert.deepEqual((await onboard("view")).json(), { state: "start" });
+    const started = await onboard("start");
+    expect(started, 200);
+    const cookie = String(started.headers["set-cookie"]).split(";", 1)[0];
+    assert.match(
+      String(started.headers["set-cookie"]),
+      /HttpOnly; Secure; SameSite=Strict/,
+    );
+    expect(await onboard("start"), 404);
+    expect(
+      await onboard(
+        "advance",
+        { step: "terms", agree: true, signedName: stripeName },
+        cookie,
+      ),
+      409,
+    );
+    expect(
+      await onboard(
+        "advance",
+        {
+          step: "profile",
+          fullName: stripeName,
+          company: "Example",
+          bio: "Test",
+          phone: "+1 202 555 0149",
+          linkedin: "https://www.linkedin.com/in/fixture-profile",
+        },
+        cookie,
+      ),
+      200,
+    );
+    assert.equal(
+      (await onboard("view", undefined, cookie)).json().step,
+      "terms",
+    );
+    expect(
+      await onboard(
+        "advance",
+        { step: "terms", agree: true, signedName: stripeName },
+        cookie,
+      ),
+      200,
+    );
+    expect(
+      await onboard("advance", { step: "consent", agree: true }, cookie),
+      200,
+    );
+    assert.equal(
+      (await onboard("view", undefined, cookie)).json().step,
+      "photo",
+    );
+    expect(
+      await app.inject({
+        method: "POST",
+        url: "/api/onboarding/photo",
+        headers: {
+          ...origin,
+          cookie,
+          "content-type": "image/jpeg",
+          "x-onboarding-token": invite,
+        },
+        payload: Buffer.from("invalid"),
+      }),
+      400,
+    );
+    const deleted = {
+      id: deletedId,
+      type: "customer.subscription.deleted",
+      data: { object: { object: "subscription", id: subscription } },
+    };
+    expect(await stripe(deleted), 200);
+    assert.deepEqual((await stripe(deleted)).json(), {
+      ok: true,
+      duplicate: true,
+    });
+    assert.equal(
+      (
+        await migration.query(
+          "SELECT admission_status FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [communityId, pending.id],
+        )
+      ).rows[0].admission_status,
+      "access_expired",
+    );
+    assert.equal(
+      (await api.query("SELECT * FROM app.presence_onboarding_invites"))
+        .rowCount,
+      0,
+    );
+    await assert.rejects(
+      api.query(
+        "INSERT INTO app.presence_rate_limits (id,tenant_id,scope,ip,at) VALUES ($1,$2,'visita_lookup','test',now())",
+        [randomUUID(), communityId],
+      ),
+      { code: "42501" },
+    );
+  } finally {
+    await app.close();
+    for (const [name, value] of prior) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await transaction(migration, async (c) => {
+      const ids = (
+        await c.query<{ id: string }>(
+          "SELECT id FROM app.presence_people WHERE tenant_id=$1 AND (email=$2 OR stripe_customer_id=$3 OR id=$4)",
+          [communityId, guestEmail, customer, personId],
+        )
+      ).rows.map(({ id }) => id);
+      await c.query(
+        "DELETE FROM app.presence_door_sync_nonces WHERE tenant_id=$1 AND nonce=ANY($2::text[])",
+        [communityId, nonces],
+      );
+      await c.query(
+        "DELETE FROM app.presence_door_sync_receipts WHERE tenant_id=$1 AND sync_id=$2",
+        [communityId, syncId],
+      );
+      await c.query(
+        "DELETE FROM app.presence_haus_access_events WHERE tenant_id=$1 AND event_uid=$2",
+        [communityId, eventUid],
+      );
+      await c.query(
+        "DELETE FROM app.presence_admission_stripe_events WHERE tenant_id=$1 AND event_id=ANY($2::text[])",
+        [communityId, [invoiceId, deletedId]],
+      );
+      await c.query(
+        "DELETE FROM app.presence_admission_audits WHERE tenant_id=$1 AND person_ref=ANY($2::text[])",
+        [communityId, ids],
+      );
+      for (const table of [
+        "presence_face_clock_ins",
+        "presence_luma_revokes",
+        "presence_onboarding_invites",
+        "presence_registered_guests",
+        "presence_person_emails",
+        "presence_events",
+      ]) {
+        await c.query(
+          `DELETE FROM app.${table} WHERE tenant_id=$1 AND person_id=ANY($2::uuid[])`,
+          [communityId, ids],
+        );
+      }
+      await c.query(
+        "DELETE FROM app.presence_rate_limits WHERE tenant_id=$1 AND email=$2",
+        [
+          communityId,
+          hmac(config.PRESENCE_SESSION_SECRET, `visita:email:${guestEmail}`),
+        ],
+      );
+      await c.query(
+        "DELETE FROM app.presence_people WHERE tenant_id=$1 AND id=ANY($2::uuid[])",
+        [communityId, ids],
+      );
+    });
+  }
+}

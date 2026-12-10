@@ -5,6 +5,12 @@ import {
   registeredOrigin,
 } from "../../packages/frontends/index.ts";
 
+declare module "fastify" {
+  interface FastifyContextConfig {
+    presenceSameOrigin?: boolean;
+  }
+}
+
 const methods = new Set(["GET", "POST", "OPTIONS"]);
 const headers = new Set([
   "authorization",
@@ -35,6 +41,7 @@ function apply(reply: FastifyReply, origin: string, preflight = false) {
 
 export function installFrontendCors(app: FastifyInstance): void {
   app.addHook("onRequest", async (request, reply) => {
+    if (request.routeOptions.config?.presenceSameOrigin) return;
     const origin = request.headers.origin;
     if (!origin) return;
     if (request.method === "OPTIONS") {

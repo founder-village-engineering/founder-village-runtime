@@ -25,7 +25,20 @@ If legacy storage objects exist, reconcile their exact keys from the old applica
 
 ## Presence admission data
 
-Presence migration `009_presence_admission.sql` adds schema for admission, audits, onboarding, leads, and integration queues. The migrator owns imports; processing and runtime writes are separate work. The API can read operational rows only as a member platform admin in the current tenant. Stripe receipts, onboarding invite digests, legacy credential hashes, and rate-limit rows are migrator-only. Legacy credentials are not used for sign-in. Copy photo objects to `OBJECT_BUCKET` and store their object keys in `app.presence_person_photos`, not bytes or signed URLs.
+Presence migration `009_presence_admission.sql` adds schema for admission, audits, onboarding, leads, and integration queues. The migrator owns imports. Migration `012_presence_routes.sql` enables scoped runtime reads and writes for Presence routes in the existing member-platform tenant. Other API transactions cannot see Stripe receipts, onboarding invite digests, door replay state, or rate-limit rows. Legacy credential hashes remain migrator-only and are not used for sign-in. Copy house photo objects to the private `OBJECT_BUCKET` and store their keys in `app.presence_person_photos`, not bytes or signed URLs.
+
+Before cutover, configure the runtime API with the following Presence settings through the approved secret store:
+
+| Routes | Settings |
+| --- | --- |
+| House (`/api/presence`, `/api/events`, `/api/stats`, `/api/members`, `/api/people/:id/photo`) | `HOUSE_API_KEY` for service clients. OIDC member-platform admins can use the other house endpoints, but event ingestion requires the house key. |
+| HA (`/api/haus/v1/health`, `/api/haus/v1/access-events`) | `HA_TO_APP_TOKEN` and `HA_TO_APP_HMAC_SECRET`. Supply `PRESENCE_FACE_CLOCK_STAFF` as a private JSON object mapping facial IDs to staff slugs to queue face-clock entries. |
+| Door sync (`/api/haus/v1/door-sync`) | `DOOR_SYNC_TOKEN` and `DOOR_SYNC_HMAC_SECRET`. |
+| Stripe admission (`/api/presence/stripe/webhook`) | `PRESENCE_STRIPE_WEBHOOK_SECRET` (separate from member checkout) and `STRIPE_PRICE_TIER_MAP` (JSON object mapping Stripe price IDs to admission tiers). |
+| Visit and onboarding (`/api/visita`, `/api/onboarding`, `/api/onboarding/photo`) | `PRESENCE_SESSION_SECRET` (at least 32 characters), `PRESENCE_ORIGIN` (exact HTTPS browser origin; defaults to `https://foundervillage.xyz`), and optional `WIFI_SSID`. Account completion needs a verified Keycloak email and a provisioned active member in the community tenant. |
+| Email and storage | `RESEND_API_KEY` with `PRESENCE_VISIT_EMAIL_FROM` and/or `PRESENCE_ONBOARDING_EMAIL_FROM` to send those messages. For selfies, `PRESENCE_ONBOARDING_SELFIE_BUCKET` can select a separate private bucket; otherwise the private `OBJECT_BUCKET` is used. Reconcile imported selfie keys in the chosen bucket. |
+
+The standard release renderer does not yet forward these Presence settings. Wire the approved settings into both API colors before cutover. Route only these API paths to the runtime; keep the `/onboarding/:token` page on the frontend with no-referrer and no-index headers. Preserve the original Host and signed request bytes at ingress. Queue consumers and traffic cutover are separate work. Keep the Convex and runtime writers from receiving the same live traffic.
 
 ## Promote and retire
 
