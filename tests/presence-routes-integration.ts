@@ -72,6 +72,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     lateOldPeriodId = `evt_${randomUUID().replaceAll("-", "")}`,
     resubscriptionId = `evt_${randomUUID().replaceAll("-", "")}`,
     staleInvoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
+    unfinishedDeletedId = `evt_${randomUUID().replaceAll("-", "")}`,
+    unfinishedRenewedId = `evt_${randomUUID().replaceAll("-", "")}`,
     deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
   const hmac = (secret: string, value: string) =>
     createHmac("sha256", secret).update(value).digest("hex");
@@ -653,6 +655,57 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       }),
       400,
     );
+    const renewalStart = Math.floor(Date.now() / 1000) - 60;
+    const renewalEnd = renewalStart + 2592000;
+    const renewedInvoice = {
+      ...paid,
+      data: {
+        object: {
+          ...paid.data.object,
+          lines: {
+            data: [
+              {
+                price: { id: "price_fixture" },
+                period: { start: renewalStart, end: renewalEnd },
+              },
+            ],
+          },
+        },
+      },
+    };
+    const deletion = {
+      type: "customer.subscription.deleted",
+      data: { object: { object: "subscription", id: subscription } },
+    };
+    expect(
+      await stripe({
+        ...deletion,
+        id: unfinishedDeletedId,
+        created: renewalStart + 1,
+      }),
+      200,
+    );
+    expect(
+      await stripe({
+        ...renewedInvoice,
+        id: unfinishedRenewedId,
+        created: renewalStart + 2,
+      }),
+      200,
+    );
+    assert.equal(
+      (await onboard("view", undefined, cookie)).json().step,
+      "photo",
+    );
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT admission_status,active FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [communityId, pending.id],
+        )
+      ).rows,
+      [{ admission_status: "pending_photo", active: false }],
+    );
     await transaction(migration, async (c) => {
       await c.query(
         "INSERT INTO app.memberships(tenant_id,actor) VALUES ($1,$2)",
@@ -707,14 +760,13 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     );
     const memberFace = randomUUID();
     await migration.query(
-      "UPDATE app.presence_people SET facial_id=$3 WHERE tenant_id=$1 AND id=$2",
+      "UPDATE app.presence_people SET facial_id=$3,admission_status='access_active',active=true WHERE tenant_id=$1 AND id=$2",
       [communityId, pending.id, memberFace],
     );
     const deleted = {
+      ...deletion,
       id: deletedId,
-      created: Math.floor(Date.now() / 1000) - 30,
-      type: "customer.subscription.deleted",
-      data: { object: { object: "subscription", id: subscription } },
+      created: renewalStart + 30,
     };
     expect(await stripe(deleted), 200);
     assert.deepEqual((await stripe(deleted)).json(), {
@@ -735,25 +787,10 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
        VALUES ($1,$2,$3,'nomadic','revoked',1,now())`,
       [randomUUID(), communityId, pending.id],
     );
-    const renewalStart = Math.floor(Date.now() / 1000) - 60;
-    const renewalEnd = renewalStart + 2592000;
     const renewal = {
-      ...paid,
+      ...renewedInvoice,
       id: resubscriptionId,
       created: deleted.created + 1,
-      data: {
-        object: {
-          ...paid.data.object,
-          lines: {
-            data: [
-              {
-                price: { id: "price_fixture" },
-                period: { start: renewalStart, end: renewalEnd },
-              },
-            ],
-          },
-        },
-      },
     };
     const expiredEnd = await membershipEnd();
     expect(
@@ -849,6 +886,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
             lateOldPeriodId,
             resubscriptionId,
             staleInvoiceId,
+            unfinishedDeletedId,
+            unfinishedRenewedId,
             deletedId,
           ],
         ],

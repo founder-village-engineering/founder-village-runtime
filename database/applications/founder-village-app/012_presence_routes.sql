@@ -37,6 +37,7 @@ BEGIN
       ('presence_person_photos','SELECT, INSERT, DELETE','{house}'),
       ('presence_admission_stripe_events','SELECT, INSERT','{stripe}'),
       ('presence_admission_audits','INSERT','{door,stripe,onboarding}'),
+      ('presence_admission_audits','SELECT','{stripe}'),
       ('presence_admission_exceptions','SELECT, INSERT','{stripe}'),
       ('presence_luma_grants','SELECT, INSERT, UPDATE','{stripe,onboarding}'),
       ('presence_luma_revokes','SELECT, INSERT, UPDATE','{stripe}'),

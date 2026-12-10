@@ -27,6 +27,8 @@ type StripePerson = Person & {
   stripe_subscription_id: string | null;
   membership_starts_at: Date | null;
   membership_ends_at: Date | null;
+  door_confirmed_at: Date | null;
+  selfie_object_key: string | null;
 };
 
 async function spent(c: pg.PoolClient, event: string) {
@@ -87,6 +89,7 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
   const found = (
     await c.query<StripePerson & { matched_email: boolean }>(
       `SELECT p.id,p.source_uuid,p.kind,p.admission_status,p.tier,p.stripe_customer_id,p.stripe_subscription_id,p.membership_ends_at,p.facial_id,
+       p.door_confirmed_at,p.selfie_object_key,
        (coalesce(lower(p.email)=$3,false) OR EXISTS (
         SELECT 1 FROM app.presence_person_emails e WHERE e.tenant_id=p.tenant_id AND e.person_id=p.id AND lower(e.email)=$3
        )) AS matched_email FROM app.presence_people p WHERE p.tenant_id=$1 AND (
@@ -214,6 +217,28 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
     (!keepSubscription ||
       !person?.stripe_subscription_id ||
       person.stripe_subscription_id === input.subscriptionId);
+  const priorStatus =
+    restore && person
+      ? (
+          await c.query<{ from_status: string | null }>(
+            `SELECT from_status FROM app.presence_admission_audits
+         WHERE tenant_id=$1 AND person_ref IN ($2,$3) AND action='access_revoked'
+           AND to_status='access_expired' AND from_status<>'access_expired'
+         ORDER BY at DESC,id DESC LIMIT 1`,
+            [presenceTenant, id, ref],
+          )
+        ).rows[0]?.from_status
+      : null;
+  const restoreStatus = restore
+    ? priorStatus === "pending_payment"
+      ? "pending_photo"
+      : (priorStatus ??
+        (person?.door_confirmed_at && person.facial_id
+          ? "access_active"
+          : person?.selfie_object_key
+            ? "photo_review"
+            : "pending_photo"))
+    : null;
   await c.query(
     `UPDATE app.presence_people SET payment_eligible=true,membership_source='stripe',updated_at=now(),
        tier=CASE WHEN $10 THEN coalesce(tier,$3) ELSE $3 END,stripe_customer_id=coalesce(stripe_customer_id,$4),
@@ -222,9 +247,9 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
        stripe_event_id=CASE WHEN $10 THEN coalesce(stripe_event_id,$7) ELSE $7 END,
        membership_starts_at=CASE WHEN $11 THEN membership_starts_at ELSE coalesce($8,membership_starts_at) END,
        membership_ends_at=CASE WHEN $11 THEN membership_ends_at ELSE coalesce($9,membership_ends_at) END,
-       admission_status=CASE WHEN $14 THEN 'access_active' WHEN $12 THEN 'pending_photo' ELSE admission_status END,
-       active=CASE WHEN $14 THEN true ELSE active END,
-       door_revision=door_revision+CASE WHEN $14 THEN 1 ELSE 0 END,email=coalesce(email,$13)
+       admission_status=coalesce($14,CASE WHEN $12 THEN 'pending_photo' ELSE admission_status END),
+       active=CASE WHEN $14='access_active' THEN true ELSE active END,
+       door_revision=door_revision+CASE WHEN $14='access_active' THEN 1 ELSE 0 END,email=coalesce(email,$13)
      WHERE tenant_id=$2 AND id=$1`,
     [
       id,
@@ -240,7 +265,7 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
       keepTerm,
       advance,
       input.email,
-      restore,
+      restoreStatus,
     ],
   );
   if (advance) {
@@ -256,9 +281,14 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
         [randomUUID(), presenceTenant, id],
       );
   }
-  if (restore) {
+  if (restoreStatus) {
     const face = person?.facial_id;
-    if (face && face === face.trim() && face.length <= 60) {
+    if (
+      restoreStatus === "access_active" &&
+      face &&
+      face === face.trim() &&
+      face.length <= 60
+    ) {
       await c.query(
         `UPDATE app.presence_door_access_jobs SET status='done',updated_at=now()
          WHERE tenant_id=$1 AND person_id=$2 AND status='pending'`,
@@ -270,7 +300,7 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
         [randomUUID(), presenceTenant, id, face],
       );
     }
-    await audit(c, "status_change", ref, "access_expired", "access_active");
+    await audit(c, "status_change", ref, "access_expired", restoreStatus);
   }
   await audit(
     c,
