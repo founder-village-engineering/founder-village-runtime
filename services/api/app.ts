@@ -29,6 +29,9 @@ import { registerPresenceRoutes } from "./presence/routes.ts";
 import { registerTeamRoutes } from "./team/routes.ts";
 import { applicationId as teamApplicationId } from "../../packages/frontend-contracts/founder-village-team/index.ts";
 import { registerFoodDeliveryRoutes } from "./food-deliveries.ts";
+import { registerCrmRoutes } from "./crm.ts";
+import { registerAtlasRoutes } from "./atlas.ts";
+import { registerBancoRoutes } from "./banco.ts";
 import { MemberPayments } from "./members/payments.ts";
 import {
   registerMemberRoutes,
@@ -71,6 +74,9 @@ export async function api(databases: Record<string, pg.Pool> | pg.Pool) {
     if (primaryDb && payments) {
       registerFoodDeliveryRoutes(routes, primaryDb);
       registerMemberRoutes(routes, primaryDb, payments);
+      registerCrmRoutes(routes, primaryDb);
+      registerAtlasRoutes(routes, primaryDb);
+      registerBancoRoutes(routes, primaryDb);
     }
     const teamDb = all[teamApplicationId];
     if (teamDb) registerTeamRoutes(routes, teamDb);

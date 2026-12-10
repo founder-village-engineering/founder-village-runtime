@@ -26,7 +26,9 @@ import { exercisePlatformSchema } from "./platform-schema-integration.ts";
 import { exercisePresenceSchema } from "./presence-schema-integration.ts";
 import { exercisePresenceWorker } from "./presence-worker-integration.ts";
 import { exerciseAtlasBancoSchema } from "./atlas-banco-schema-integration.ts";
+import { exerciseOperations } from "./operations-integration.ts";
 import { exercisePlatformIdentities } from "./platform-identities-integration.ts";
+import { exercisePlatformConvexImport } from "./platform-convex-import-integration.ts";
 import { exercisePlatformRoutes } from "./platform-routes-integration.ts";
 if (!local()) throw new Error("Integration fixtures are local-only");
 process.env.FV_LOCAL_AUTH_FIXTURES = "1";
@@ -103,12 +105,23 @@ try {
     proof.push(
       "Members Atlas and Banco de Horas migration replay, tenant isolation and restricted role grants",
     );
+    await exerciseOperations(app, platformMigration);
+    proof.push(
+      "CRM audit and history, Atlas explicit matching, Banco machine keys and transactional clocks",
+    );
     await exercisePlatformIdentities(
       namespaces[primaryApplicationId]!,
       platformMigration,
     );
     proof.push(
       "verified Keycloak identity reconciliation and tenant-private pending report",
+    );
+    await exercisePlatformConvexImport(
+      namespaces[primaryApplicationId]!,
+      platformMigration,
+    );
+    proof.push(
+      "Convex ZIP rollback, upsert replay, reference and object reconciliation",
     );
     await exercisePlatformRoutes(
       app,

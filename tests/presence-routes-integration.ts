@@ -153,6 +153,21 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     });
     expect(entry, 200);
     assert.equal(entry.json().inside, true);
+    await transaction(api, async (c) => {
+      await c.query(
+        "SELECT set_config('fv.tenant',$1,true),set_config('fv.presence_route','house',true),set_config('fv.actor','',true)",
+        [communityId],
+      );
+      assert.equal(
+        (
+          await c.query(
+            "DELETE FROM app.presence_events WHERE tenant_id=$1 AND external_id=$2",
+            [communityId, event.external_id],
+          )
+        ).rowCount,
+        0,
+      );
+    });
     assert.equal(
       (
         await app.inject({

@@ -11,6 +11,8 @@ GRANT EXECUTE ON FUNCTION app.presence_route(uuid, text[]) TO fv_founder_village
 DO $$
 DECLARE
   binding record;
+  command text;
+  condition text;
 BEGIN
   FOR binding IN
     SELECT * FROM (VALUES
@@ -37,8 +39,12 @@ BEGIN
     ) AS bindings(relation, privileges, scopes)
   LOOP
     EXECUTE format('GRANT %s ON app.%I TO fv_founder_village_app_api', binding.privileges, binding.relation);
-    EXECUTE format('CREATE POLICY presence_route_access ON app.%I TO fv_founder_village_app_api
-      USING (app.presence_route(tenant_id, %L::text[]))', binding.relation, binding.scopes);
+    condition := format('app.presence_route(tenant_id, %L::text[])', binding.scopes);
+    FOREACH command IN ARRAY string_to_array(binding.privileges, ', ') LOOP
+      EXECUTE format('CREATE POLICY %I ON app.%I FOR %s TO fv_founder_village_app_api %s',
+        'presence_route_' || lower(command), binding.relation, command,
+        CASE WHEN command = 'INSERT' THEN 'WITH CHECK' ELSE 'USING' END || ' (' || condition || ')');
+    END LOOP;
   END LOOP;
 END
 $$;
