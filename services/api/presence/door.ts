@@ -188,7 +188,7 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
           [presenceTenant, byUuid.get(row.presence_id)?.id, row.door_user_id],
         )
       ).rows[0];
-      if (!job) return invalid("removed: not pending");
+      if (!job) continue;
       if (job.status === "done") unchanged++;
       else removals.push(job.id);
     }
@@ -251,11 +251,12 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
           [presenceTenant, person.id, door, revision],
         );
     }
-    await c.query(
-      "UPDATE app.presence_door_access_jobs SET status='done',updated_at=now() WHERE tenant_id=$1 AND id=ANY($2::uuid[])",
+    const acknowledged = await c.query(
+      `UPDATE app.presence_door_access_jobs SET status='done',updated_at=now()
+       WHERE tenant_id=$1 AND id=ANY($2::uuid[]) AND change='removed' AND status='pending'`,
       [presenceTenant, removals],
     );
-    updated += removals.length;
+    updated += acknowledged.rowCount ?? 0;
     for (const row of [...conflicts, ...unknown]) {
       const person =
         "presence_id" in row ? byUuid.get(String(row.presence_id)) : undefined;

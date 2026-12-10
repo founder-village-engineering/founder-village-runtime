@@ -60,6 +60,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
   const eventUid = randomUUID(),
     syncId = randomUUID(),
     currentSyncId = randomUUID(),
+    staleRemovalSyncId = randomUUID(),
     wrongNonce = randomUUID();
   const invoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
     importedReceiptId = `evt_${randomUUID().replaceAll("-", "")}`,
@@ -784,6 +785,16 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       ).rows[0].admission_status,
       "access_expired",
     );
+    assert.ok(
+      (await door(`${doorPath}/changes`))
+        .json()
+        .members.some(
+          (p: { presence_id: string; change: string; facial_id: string }) =>
+            p.presence_id === pending.id &&
+            p.change === "removed" &&
+            p.facial_id === memberFace,
+        ),
+    );
     await migration.query(
       "UPDATE app.presence_luma_grants SET status='revoked',attempts=1 WHERE tenant_id=$1 AND person_id=$2",
       [communityId, pending.id],
@@ -814,6 +825,24 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     );
     expect(await stripe(renewal), 200);
     assert.equal(await membershipEnd(), renewalEnd * 1000);
+    await migration.query(
+      "UPDATE app.presence_people SET door_revision=4 WHERE tenant_id=$1 AND id=$2",
+      [communityId, personId],
+    );
+    assert.equal(await doorRevision(), 4);
+    const staleRemoval = JSON.stringify({
+      ...roster,
+      sync_id: staleRemovalSyncId,
+      roster: [{ ...roster.roster[0], revision: 4 }],
+      removed: [{ presence_id: pending.id, door_user_id: memberFace }],
+    });
+    const accepted = await door(doorPath, staleRemoval);
+    expect(accepted, 200);
+    assert.deepEqual(
+      (await door(doorPath, staleRemoval)).json(),
+      accepted.json(),
+    );
+    assert.equal(await doorRevision(), undefined);
     assert.deepEqual(
       (
         await migration.query(
@@ -912,8 +941,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
         [communityId, nonces],
       );
       await c.query(
-        "DELETE FROM app.presence_door_sync_receipts WHERE tenant_id=$1 AND sync_id IN ($2,$3)",
-        [communityId, syncId, currentSyncId],
+        "DELETE FROM app.presence_door_sync_receipts WHERE tenant_id=$1 AND sync_id IN ($2,$3,$4)",
+        [communityId, syncId, currentSyncId, staleRemovalSyncId],
       );
       await c.query(
         "DELETE FROM app.presence_haus_access_events WHERE tenant_id=$1 AND event_uid=$2",
