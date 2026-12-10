@@ -38,6 +38,7 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
       name: "Fixture User",
       email: "convex-fixture@example.test",
       emailVerificationTime: ts,
+      image: "https://example.test/old.png",
       profileImageStorageId: id("blob"),
     }),
     doc("phone-only", { name: "Phone only" }),
@@ -71,13 +72,20 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
     label: string,
     personName: string,
     seq = 500001,
-    options: { omitMember?: boolean; omitSecondaryUser?: boolean } = {},
+    options: {
+      omitMember?: boolean;
+      omitSecondaryUser?: boolean;
+      userImage?: string;
+    } = {},
   ) {
     const content = join(root, label);
     await mkdir(content);
     const tables = {
       _tables: [{ name: "users", id: 10001 }],
-      users: options.omitSecondaryUser ? [users[0]] : users,
+      users: [
+        { ...users[0], image: options.userImage ?? users[0].image },
+        ...(options.omitSecondaryUser ? [] : [users[1]]),
+      ],
       _storage: [
         doc("blob", {
           size: blob.length,
@@ -347,18 +355,19 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
       found: 0,
     });
 
+    const userImage = "https://example.test/new.png";
     const withoutMember = await fixture(
       "without-member",
       "Updated Fixture Person",
       undefined,
-      { omitMember: true },
+      { omitMember: true, userImage },
     );
     const retained = await apply("apply", withoutMember);
     assert.equal(retained.tables.founderVillageMembers!.retained, 1);
     assert.deepEqual(
       (
         await db.query(
-          `SELECT d.privy_wallet_address, d.member_since::text, d.kyc_status, d.token_balance_units
+          `SELECT d.profile_image_url, d.privy_wallet_address, d.member_since::text, d.kyc_status, d.token_balance_units
          FROM app.member_platform_details d JOIN app.platform_import_ids i
            ON (i.tenant_id, i.target_id) = (d.tenant_id, d.member_id)
          WHERE i.tenant_id = $1 AND i.source_table = 'founderVillageMembers' AND i.source_id = $2`,
@@ -367,6 +376,7 @@ export async function exercisePlatformConvexImport(api: pg.Pool, db: pg.Pool) {
       ).rows,
       [
         {
+          profile_image_url: userImage,
           privy_wallet_address: member.privyWalletAddress,
           member_since: member.memberSince,
           kyc_status: member.kycStatus,

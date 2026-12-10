@@ -164,19 +164,21 @@ function prepare(snapshot: Snapshot, ledger: Map<string, string>) {
     "member_platform_details",
     users.map((user) => {
       const { member, id } = userMember(user);
+      const retained = !member && knownPlatformMembers.has(id);
+      const memberDetails = retained
+        ? {}
+        : {
+            privy_wallet_address: member?.privyWalletAddress ?? null,
+            member_since: member?.memberSince ?? null,
+            kyc_status: member?.kycStatus ?? null,
+            token_balance_units: member?.tokenBalanceUnits ?? "0",
+          };
       return {
         member_id: id,
         profile_image_object_key: objectKey(user.profileImageStorageId),
+        profile_image_url: member?.profileImageUrl ?? user.image ?? null,
         stripe_customer_id: user.stripeCustomerId ?? null,
-        ...(member || !knownPlatformMembers.has(id)
-          ? {
-              profile_image_url: member?.profileImageUrl ?? user.image ?? null,
-              privy_wallet_address: member?.privyWalletAddress ?? null,
-              member_since: member?.memberSince ?? null,
-              kyc_status: member?.kycStatus ?? null,
-              token_balance_units: member?.tokenBalanceUnits ?? "0",
-            }
-          : {}),
+        ...memberDetails,
       };
     }),
     "member_id",
