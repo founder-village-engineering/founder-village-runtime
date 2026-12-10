@@ -19,6 +19,7 @@ import {
   type DirectoryMember,
 } from "../../../packages/frontend-contracts/founder-village-app/members.ts";
 import type { MemberPayments } from "./payments.ts";
+import { registerMemberPlatformRoutes } from "./platform-routes.ts";
 import {
   checkout,
   memberContext,
@@ -29,14 +30,18 @@ import {
 
 const idParam = z.object({ id: z.uuid() });
 
-async function memberActor(req: FastifyRequest) {
+async function memberIdentity(req: FastifyRequest) {
   const identity = await bearer(req);
   if (
     req.headers["x-application-id"] !== applicationId ||
     req.headers["x-tenant-id"] !== communityId
   )
     denied(403);
-  return identity.actor;
+  return identity;
+}
+
+async function memberActor(req: FastifyRequest) {
+  return (await memberIdentity(req)).actor;
 }
 
 export function registerMemberRoutes(
@@ -44,6 +49,8 @@ export function registerMemberRoutes(
   db: pg.Pool,
   payments: MemberPayments,
 ) {
+  registerMemberPlatformRoutes(app, db, memberIdentity);
+
   app.get("/members/me", async (req) => {
     const actor = await memberActor(req);
     return memberContext(db, actor, async (client) =>

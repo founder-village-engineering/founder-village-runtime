@@ -2,6 +2,7 @@ import { applicationPools } from "../../packages/database/applications.ts";
 import { secret } from "../../packages/database/index.ts";
 import { worker } from "../../packages/queue/index.ts";
 import { fatal, shutdown, server } from "../../packages/observability/index.ts";
+import { presenceWorker } from "./presence.ts";
 const db = applicationPools("worker"),
   abort = new AbortController();
 let connected = 0;
@@ -26,13 +27,14 @@ await shutdown(async () => {
   await Promise.all(Object.values(db).map((p) => p.end()));
 });
 try {
-  work = Promise.all(
-    Object.entries(db).map(([name, p]) =>
+  work = Promise.all([
+    ...Object.entries(db).map(([name, p]) =>
       worker(p, secret("AMQP_URL"), abort.signal, name, () => {
         connected++;
       }),
     ),
-  ).then(() => {});
+    presenceWorker(db["founder-village-app"], abort.signal),
+  ]).then(() => {});
   await work;
 } catch {
   if (!abort.signal.aborted) fatal();

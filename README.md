@@ -124,6 +124,29 @@ bin/fv backup restore-drill
 
 ## Operations and production
 
+### Presence worker cutover
+
+The runtime's `workers` service runs Presence for the existing member-platform
+community. Leave `PRESENCE_CRON_ENABLED` unset (or `false`) until the Presence
+data has been imported and the old Convex/Express schedulers have been disabled.
+Production catalog wiring and worker enablement are deferred to the cutover
+follow-up; do not add these settings to the production secret catalog yet.
+In an isolated environment, set `PRESENCE_CRON_ENABLED=true` and recreate the
+worker to enable daily checkout and expiry at 01:00 UTC. The worker picks up
+the latest missed slot on startup without replaying older slots.
+
+For isolated testing, the worker accepts these optional integration settings:
+`PRESENCE_LUMA_API_KEY` (the membership calendar) and the wanted
+`LUMA_TIER_NOMADIC`, `LUMA_TIER_RESIDENCE`, and `LUMA_TIER_FELLOW` for grants;
+`BANCO_FACE_KEY` for Banco delivery; and `AUTH_RESEND_KEY` (or `RESEND_API_KEY`)
+plus `PRESENCE_MEMBERSHIP_EMAIL_FROM` for reminders. Configured queues drain in
+bounded batches between nightly runs. Door changes stay pending until the door
+bridge acknowledges them through the Presence API; the worker does not call the
+physical door directly.
+
+For rollback, disable the runtime flag and let the worker stop before
+re-enabling the previous scheduler. Do not schedule both systems.
+
 Run `npm run production:bootstrap -- apply` on the deployment runner to generate its private configuration, install the signed runtime, protect SSH through Cloudflare Tunnel and publish Founder Village App on all four production origins. The same command resumes an interrupted deployment. [Production preflight and binding handoff](docs/runbooks/PRODUCTION.md#resume-a-release-blocked-at-preflight)
 
 The production example describes a Helsinki CAX11 on Ubuntu 26.04 ARM64. The private manifest selects the verified host type, Ubuntu release and architecture. `npm run release:local` builds and signs the target platform on the workstation. The VM imports the verified offline images and runs the precompiled CLI and services. The production runbook connects the runtime API, admin, and operator SSH to the Pages app and its two apex domains.

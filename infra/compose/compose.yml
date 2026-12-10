@@ -127,7 +127,7 @@ services:
     stop_grace_period: 40s
     profiles: [applications]
     command: [node, dist/services/workers/main.js]
-    networks: [data, broker]
+    networks: [data, broker, worker-egress]
     environment:
       FV_ENV: ${FV_ENV}
       BIND_HOST: 0.0.0.0
@@ -137,6 +137,15 @@ services:
       WORKER_FOUNDER_CAFE_DATABASE_URL: postgresql://fv_founder_cafe_worker:${FOUNDER_CAFE_WORKER_PASSWORD}@postgres:5432/founder-cafe
       WORKER_FOUNDER_RESIDENCES_DATABASE_URL: postgresql://fv_founder_residences_worker:${FOUNDER_RESIDENCES_WORKER_PASSWORD}@postgres:5432/founder-residences
       AMQP_URL: amqp://fv:${AMQP_PASSWORD}@rabbitmq:5672/fv
+      PRESENCE_CRON_ENABLED: ${PRESENCE_CRON_ENABLED:-false}
+      PRESENCE_LUMA_API_KEY: ${PRESENCE_LUMA_API_KEY:-}
+      LUMA_TIER_NOMADIC: ${LUMA_TIER_NOMADIC:-}
+      LUMA_TIER_RESIDENCE: ${LUMA_TIER_RESIDENCE:-}
+      LUMA_TIER_FELLOW: ${LUMA_TIER_FELLOW:-}
+      BANCO_FACE_KEY: ${BANCO_FACE_KEY:-}
+      AUTH_RESEND_KEY: ${AUTH_RESEND_KEY:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      PRESENCE_MEMBERSHIP_EMAIL_FROM: ${PRESENCE_MEMBERSHIP_EMAIL_FROM:-}
   admin:
     <<: *app
     image: ${FV_ADMIN_IMAGE:-${FV_APP_IMAGE:-fv-runtime:local}}
@@ -191,6 +200,7 @@ networks:
   hasura-access: {}
   broker-access: {}
   backup-egress: {}
+  worker-egress: {}
   data: {internal: true}
   broker: {internal: true}
   edge: {}
