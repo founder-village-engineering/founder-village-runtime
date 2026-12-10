@@ -60,6 +60,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     shortenedUpdateId = `evt_${randomUUID().replaceAll("-", "")}`,
     laterCancellationId = `evt_${randomUUID().replaceAll("-", "")}`,
     earlierCancellationId = `evt_${randomUUID().replaceAll("-", "")}`,
+    laterPaidId = `evt_${randomUUID().replaceAll("-", "")}`,
+    lateOldPeriodId = `evt_${randomUUID().replaceAll("-", "")}`,
     deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
   const hmac = (secret: string, value: string) =>
     createHmac("sha256", secret).update(value).digest("hex");
@@ -505,6 +507,31 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       200,
     );
     assert.equal(await membershipEnd(), 1762200000000);
+    expect(
+      await stripe({
+        ...paid,
+        id: laterPaidId,
+        data: {
+          object: {
+            ...paid.data.object,
+            lines: {
+              data: [
+                {
+                  price: { id: "price_fixture" },
+                  period: { start: 1762200000, end: 1764800000 },
+                },
+              ],
+            },
+          },
+        },
+      }),
+      200,
+    );
+    expect(
+      await stripe(cancellation(lateOldPeriodId, 1760000500, 1762400000)),
+      200,
+    );
+    assert.equal(await membershipEnd(), 1764800000000);
     await migration.query(
       "UPDATE app.presence_onboarding_invites SET token_hash=$3,expires_at=now()+interval '1 day' WHERE tenant_id=$1 AND person_id=$2",
       [communityId, pending.id, digest(invite)],
@@ -702,6 +729,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
             shortenedUpdateId,
             laterCancellationId,
             earlierCancellationId,
+            laterPaidId,
+            lateOldPeriodId,
             deletedId,
           ],
         ],

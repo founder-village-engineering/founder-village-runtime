@@ -292,7 +292,7 @@ function subscription(
         )
       ).rows;
       const superseded =
-        anchor?.superseded ??
+        anchor?.superseded === true ||
         (period.start !== undefined &&
           period.start < start.getTime() &&
           person.membership_ends_at !== null &&
