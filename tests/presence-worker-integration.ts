@@ -163,10 +163,19 @@ export async function exercisePresenceWorker(
       ).rowCount,
       0,
     );
-    assert.equal(
-      await runLumaGrant(worker, "fixture", { nomadic: "fixture-tier" }),
-      true,
+    const grant = () =>
+      runLumaGrant(worker, "fixture", { nomadic: "fixture-tier" });
+    await migration.query(
+      `INSERT INTO app.presence_luma_revokes(id,tenant_id,person_id,status,attempts,updated_at,next_attempt_at)
+       VALUES (gen_random_uuid(),$1,$2,'pending',1,now(),now()+interval '2 minutes')`,
+      [communityId, valid],
     );
+    assert.equal(await grant(), false);
+    await migration.query(
+      "UPDATE app.presence_luma_revokes SET next_attempt_at=NULL WHERE tenant_id=$1 AND person_id=$2",
+      [communityId, valid],
+    );
+    assert.equal(await grant(), true);
     assert.equal(
       await runLumaGrant(worker, "fixture", { nomadic: "fixture-tier" }),
       false,

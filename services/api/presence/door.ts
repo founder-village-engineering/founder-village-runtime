@@ -184,7 +184,7 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
       const job = (
         await c.query<{ id: string; status: string }>(
           `SELECT id,status FROM app.presence_door_access_jobs WHERE tenant_id=$1 AND person_id=$2
-         AND change='removed' AND facial_id=$3 ORDER BY updated_at DESC LIMIT 1`,
+         AND change='removed' AND facial_id=$3 ORDER BY (status='pending') DESC,updated_at DESC,id DESC LIMIT 1`,
           [presenceTenant, byUuid.get(row.presence_id)?.id, row.door_user_id],
         )
       ).rows[0];

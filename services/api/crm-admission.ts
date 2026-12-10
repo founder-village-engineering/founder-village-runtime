@@ -12,7 +12,6 @@ import {
   type AdminContext,
 } from "./operations.ts";
 import { readPhoto } from "./crm-photos.ts";
-import { queueDoorAccess } from "./presence/door.ts";
 
 const status = z.enum([
   "pending_payment",
@@ -283,12 +282,15 @@ export function registerAdmissionRoutes(
         )
       ).rows[0];
       if (action !== "term" && person.facial_id) {
-        await queueDoorAccess(
-          ctx.c,
-          tenantId,
-          id,
-          action === "expire" ? "removed" : "restored",
-          person.facial_id,
+        await ctx.c.query(
+          "INSERT INTO app.presence_door_access_jobs(id,tenant_id,person_id,change,status,facial_id) VALUES($1,$2,$3,$4,'pending',$5)",
+          [
+            randomUUID(),
+            tenantId,
+            id,
+            action === "expire" ? "removed" : "restored",
+            person.facial_id,
+          ],
         );
       }
       await audit(

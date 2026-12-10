@@ -785,9 +785,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       "access_expired",
     );
     await migration.query(
-      `INSERT INTO app.presence_luma_grants(id,tenant_id,person_id,tier,status,attempts,updated_at)
-       VALUES ($1,$2,$3,'nomadic','revoked',1,now())`,
-      [randomUUID(), communityId, pending.id],
+      "UPDATE app.presence_luma_grants SET status='revoked',attempts=1 WHERE tenant_id=$1 AND person_id=$2",
+      [communityId, pending.id],
     );
     const renewal = {
       ...renewedInvoice,
