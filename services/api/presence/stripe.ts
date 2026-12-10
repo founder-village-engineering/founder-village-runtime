@@ -233,7 +233,7 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
       );
   }
   if (restore) {
-    const face = person.facial_id;
+    const face = person?.facial_id;
     if (face && face === face.trim() && face.length <= 60) {
       await c.query(
         `UPDATE app.presence_door_access_jobs SET status='done',updated_at=now()
