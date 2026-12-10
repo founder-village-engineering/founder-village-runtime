@@ -1,7 +1,8 @@
 # Reconcile Convex identities against Keycloak
 
 Run this on an isolated database first, with the R-06 import complete for the
-target tenant in `founder-village-app`. This command does not call Keycloak or
+target tenant in `founder-village-app` (see [Convex import](PLATFORM_CONVEX_IMPORT.md)).
+This command does not call Keycloak or
 the source system, provision accounts or memberships, or grant application
 roles. Use `MIGRATION_FOUNDER_VILLAGE_APP_DATABASE_URL` (or its `_FILE`
 variant) and the dedicated application migrator role. Set `OIDC_ISSUER` (or
@@ -39,7 +40,9 @@ uses it to translate Keycloak IDs to the runtime's `issuer|subject` actor keys.
    and a different unused report path. Compare the totals and unresolved rows
    with the plan. The apply transaction links pending rows atomically and
    attaches a subject to the matching imported member through the R-06 ID
-   mapping. Do not expect this to create or overwrite member profiles.
+   mapping. It also attaches the actor to the imported profile if one exists
+   and the verified actor does not already have a runtime profile. It does
+   not overwrite the actor's existing profile or change directory consent.
 
 The command matches only a single verified, active source user and a single
 enabled, email-verified Keycloak account by trimmed, case-insensitive email.

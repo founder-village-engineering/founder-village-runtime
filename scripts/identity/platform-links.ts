@@ -124,16 +124,25 @@ export async function reconcilePlatformIdentities(
         "Source users do not cover the tenant ledger or pending rows belong to a different batch.",
       );
     const { rows: mappedMembers } = await client.query<
-      Member & { source_id: string }
+      Member & { source_id: string; source_table: string }
     >(
-      `SELECT i.source_id, m.id, m.actor
+      `SELECT i.source_id, i.source_table, m.id, m.actor
        FROM app.platform_import_ids i
        JOIN app.members m ON (m.tenant_id, m.id) = (i.tenant_id, i.target_id)
-       WHERE i.tenant_id = $1 AND i.source_table = 'founderVillageMembers'
+       WHERE i.tenant_id = $1 AND i.source_table IN ('founderVillageMembers', 'users')
          AND i.batch_id = $2`,
       [tenant, batch.rows[0]!.id],
     );
-    const memberMap = new Map(mappedMembers.map((row) => [row.source_id, row]));
+    const memberMap = new Map(
+      mappedMembers
+        .filter((row) => row.source_table === "founderVillageMembers")
+        .map((row) => [row.source_id, row]),
+    );
+    const userMap = new Map(
+      mappedMembers
+        .filter((row) => row.source_table === "users")
+        .map((row) => [row.source_id, row]),
+    );
     if (
       memberMap.size !== source.members.length ||
       source.members.some((member) => !memberMap.has(member._id))
@@ -197,7 +206,7 @@ export async function reconcilePlatformIdentities(
         return { state: "conflict", reason: "multiple_source_members" };
       const member = sourceMembers[0]
         ? memberMap.get(sourceMembers[0]._id)!
-        : undefined;
+        : userMap.get(sourceUserId);
       const actor = oidcActor(issuer, candidate.id);
       if (
         claimed.has(actor) ||
@@ -227,12 +236,21 @@ export async function reconcilePlatformIdentities(
       if (result?.state === "linked") {
         report.totals.newlyLinked++;
         if (mode === "apply") {
-          if (result.memberId)
+          if (result.memberId) {
             await client.query(
               `UPDATE app.members SET actor = $3, updated_at = now()
                WHERE tenant_id = $1 AND id = $2 AND actor IS NULL`,
               [tenant, result.memberId, result.actor],
             );
+            await client.query(
+              `UPDATE app.member_profiles AS imported SET actor = $3
+               WHERE tenant_id = $1 AND id = $2 AND actor IS NULL
+                 AND NOT EXISTS (
+                   SELECT 1 FROM app.member_profiles WHERE tenant_id = $1 AND actor = $3
+                 )`,
+              [tenant, result.memberId, result.actor],
+            );
+          }
           await client.query(
             `UPDATE app.platform_import_identities
              SET state = 'linked', actor = $3, linked_at = now()
