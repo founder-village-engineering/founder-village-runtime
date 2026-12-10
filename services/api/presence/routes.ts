@@ -45,8 +45,10 @@ export function registerPresenceRoutes(app: FastifyInstance, db: pg.Pool) {
   const onboardingOrigin = new URL(
     process.env.PRESENCE_ONBOARDING_ORIGIN ?? origin.origin,
   );
+  const allowLocalHttp =
+    process.env.FV_ENV === "local" && onboardingOrigin.protocol === "http:";
   if (
-    onboardingOrigin.protocol !== "https:" ||
+    (onboardingOrigin.protocol !== "https:" && !allowLocalHttp) ||
     onboardingOrigin.origin !== onboardingOrigin.href.slice(0, -1)
   )
     throw new Error("PRESENCE_ONBOARDING_ORIGIN must be one HTTPS origin");
