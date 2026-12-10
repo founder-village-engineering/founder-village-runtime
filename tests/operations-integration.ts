@@ -308,6 +308,30 @@ export async function exerciseOperations(
       ).rows[0].entrada,
       "10:00",
     );
+    await call("PUT", banco + "/people/" + retrySlug + "/entry", 200, {
+      entryDate: historyDate,
+      entrada1: "10:00",
+      saida1: "12:00",
+    });
+    await migration.query(
+      "UPDATE app.presence_face_clock_ins SET status='failed_request',clock_hhmm='10:15' WHERE id=$1",
+      [faceClock],
+    );
+    const stale = await call(
+      "POST",
+      crm + "/face-clocks/" + faceClock + "/retry",
+      200,
+    );
+    assert.equal(stale.row.status, "duplicate");
+    assert.equal(
+      (
+        await migration.query(
+          "SELECT entrada2 FROM app.banco_entries WHERE tenant_id=$1 AND person_slug=$2 AND entry_date=$3",
+          [tenantId, retrySlug, historyDate],
+        )
+      ).rows[0].entrada2,
+      null,
+    );
     const { person: guest } = await call("POST", crm + "/people", 201, {
       name: "Synthetic guest",
       kind: "guest",
@@ -628,6 +652,7 @@ export async function exerciseOperations(
         "visit_update",
         "person_delete",
         "visit_delete",
+        "face_clock_retry",
         "face_clock_retry",
       ].map((action) => [action, ownerActor]),
     );

@@ -195,6 +195,7 @@ async function recordFaceClock(
   slug: string,
   day: string,
   value: string,
+  retry = false,
 ) {
   await lock(c, slug);
   if (
@@ -209,6 +210,14 @@ async function recordFaceClock(
   const [before] = await entries(c, slug, day);
   const slot = nextEntradaSlot(before);
   if (!slot || clockedIn(before)) return "duplicate" as const;
+  if (
+    retry &&
+    slot === "entrada2" &&
+    before?.saida1 &&
+    (value <= before.saida1 ||
+      (before.entrada1 !== null && before.entrada1 > before.saida1))
+  )
+    return "duplicate" as const;
   await save(
     c,
     actor,
@@ -228,7 +237,7 @@ export async function retryBancoFaceClock(
   value: string,
 ) {
   if (!slugs("BANCO_FACE_SLUGS").has(slug)) return "blocked" as const;
-  return recordFaceClock(ctx.c, admin(ctx), slug, day, value);
+  return recordFaceClock(ctx.c, admin(ctx), slug, day, value, true);
 }
 const service = async (
   db: pg.Pool,
