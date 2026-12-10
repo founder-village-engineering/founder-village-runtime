@@ -311,6 +311,25 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       /HttpOnly; SameSite=Lax; Secure/,
     );
     assert.equal((await postVisit(visit)).json().duplicate, true);
+    await migration.query(
+      `UPDATE app.presence_events SET at=at-interval '1 day'
+       WHERE tenant_id=$1 AND source='guest' AND person_id IN (
+         SELECT id FROM app.presence_people WHERE tenant_id=$1 AND email=$2
+       )`,
+      [communityId, guestEmail],
+    );
+    const repeat = await postVisit({ ...visit, first_name: "Overwrite" });
+    expect(repeat, 200);
+    assert.equal(repeat.json().duplicate, false);
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT first_name FROM app.presence_registered_guests WHERE tenant_id=$1 AND email=$2",
+          [communityId, guestEmail],
+        )
+      ).rows,
+      [{ first_name: "Fixture" }],
+    );
     assert.deepEqual(
       (await postVisit({ intent: "lookup", email: guestEmail })).json(),
       { ok: true, next: "reason" },

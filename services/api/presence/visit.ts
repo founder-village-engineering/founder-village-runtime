@@ -143,6 +143,7 @@ export function submitVisit(
     if ((person && !person.active) || (!person && visit.intent !== "register"))
       return { status: "unknown" };
     const id = person?.id ?? randomUUID();
+    const newGuest = !person;
     if (!person && visit.intent === "register") {
       const name = `${visit.firstName} ${visit.lastName}`;
       person = (
@@ -206,31 +207,24 @@ export function submitVisit(
             ? { returning: visit.returning }
             : undefined,
       });
-      if (visit.intent === "register") {
-        const params = [
-          presenceTenant,
-          id,
-          visit.email,
-          visit.firstName,
-          visit.lastName,
-          visit.whatsapp,
-          visit.reason,
-          visit.memberName,
-          visit.otherText,
-        ];
-        const updated = await c.query(
-          `UPDATE app.presence_registered_guests SET first_name=$4,last_name=$5,whatsapp=$6,reason=$7,
-            member_name=$8,other_text=$9,updated_at=now() WHERE tenant_id=$1 AND person_id=$2 AND lower(email)=$3`,
-          params,
-        );
-        if (!updated.rowCount)
-          await c.query(
-            `INSERT INTO app.presence_registered_guests
+      if (newGuest && visit.intent === "register")
+        await c.query(
+          `INSERT INTO app.presence_registered_guests
            (tenant_id,person_id,email,first_name,last_name,whatsapp,reason,member_name,other_text,id)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-            [...params, randomUUID()],
-          );
-      }
+          [
+            presenceTenant,
+            id,
+            visit.email,
+            visit.firstName,
+            visit.lastName,
+            visit.whatsapp,
+            visit.reason,
+            visit.memberName,
+            visit.otherText,
+            randomUUID(),
+          ],
+        );
     }
     if (kiosk)
       await c.query(
@@ -243,7 +237,7 @@ export function submitVisit(
         ? {
             email,
             firstName:
-              visit.intent === "register"
+              newGuest && visit.intent === "register"
                 ? visit.firstName
                 : (person?.name.split(/\s+/)[0] ?? ""),
           }
