@@ -459,15 +459,19 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
     )
       denied(400);
     const zone = "America/Sao_Paulo";
+    const filters = [input.area ?? null, input.person_id ?? null];
+    const dateRange = `e.tenant_id=$1 AND e.at >= ($2::date::timestamp AT TIME ZONE $4)
+        AND e.at < (($3::date+1)::timestamp AT TIME ZONE $4) AND e.type IN ('in','out','denied')`;
+    const rangeValues = [tenantId, input.from, input.to, zone];
     const rows = (
       await c.query<Movement & { day: string; period: string }>(
         `SELECT ${eventColumns}, (e.at AT TIME ZONE $4)::date::text AS day,
       date_trunc($5,e.at AT TIME ZONE $4)::date::text AS period
       FROM app.presence_events e JOIN app.presence_people p ON p.tenant_id=e.tenant_id AND p.id=e.person_id
-      WHERE e.tenant_id=$1 AND e.at >= ($2::date::timestamp AT TIME ZONE $4)
-        AND e.at < (($3::date+1)::timestamp AT TIME ZONE $4) AND e.type IN ('in','out','denied')
+      WHERE ${dateRange}
+        AND ($6::text IS NULL OR e.area=$6) AND ($7::uuid IS NULL OR e.person_id=$7)
       ORDER BY e.at DESC,e.seq DESC LIMIT 5001`,
-        [tenantId, input.from, input.to, zone, input.group],
+        [...rangeValues, input.group, ...filters],
       )
     ).rows;
     if (rows.length > 5000) denied(400);
@@ -504,14 +508,21 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
     const areas = new Set<string>();
     const names = new Map<string, string>();
     const timeline = [];
-    for (const row of rows) {
+    const options = filters.some(Boolean)
+      ? (
+          await c.query<Pick<Movement, "area" | "personId" | "name">>(
+            `SELECT DISTINCT e.area,e.person_id AS "personId",p.name
+          FROM app.presence_events e JOIN app.presence_people p ON p.tenant_id=e.tenant_id AND p.id=e.person_id
+          WHERE ${dateRange}`,
+            rangeValues,
+          )
+        ).rows
+      : rows;
+    for (const row of options) {
       areas.add(row.area);
       names.set(row.personId, row.name);
-      if (
-        (input.area && input.area !== row.area) ||
-        (input.person_id && input.person_id !== row.personId)
-      )
-        continue;
+    }
+    for (const row of rows) {
       const matches = input.type === "all" || input.type === row.type;
       if (matches)
         timeline.push({

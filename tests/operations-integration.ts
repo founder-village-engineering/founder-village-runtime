@@ -202,6 +202,21 @@ export async function exerciseOperations(
     const guestVisit = crm + "/visits/" + guestEntry.id;
     await call("PATCH", guestVisit, 200, { profile });
     assert.deepEqual((await call("GET", guestVisit, 200)).profile, profile);
+    await migration.query(
+      `INSERT INTO app.presence_events(id,tenant_id,person_id,seq,area,type,at)
+      SELECT gen_random_uuid(),$1,$2,highest+n,'crowded','in',now()
+      FROM (SELECT max(seq) AS highest FROM app.presence_events WHERE tenant_id=$1) AS baseline
+      CROSS JOIN generate_series(1,5001) AS n`,
+      [tenantId, person.id],
+    );
+    const filtered = await call(
+      "GET",
+      crm +
+        `/history?from=${historyDate}&to=${historyDate}&person_id=${guest.id}`,
+      200,
+    );
+    assert.equal(filtered.event_total, 1);
+    assert.ok(filtered.areas.includes("crowded"));
     const { person: admit, url } = await call(
       "POST",
       crm + "/memberships",
