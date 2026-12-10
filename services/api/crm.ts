@@ -357,6 +357,15 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
         )
       ).rows[0],
     );
+    if (input.firstName !== undefined || input.lastName !== undefined) {
+      const name = `${guest.firstName} ${guest.lastName}`.trim();
+      const { rowCount } = await ctx.c.query(
+        `UPDATE app.presence_people SET name=$3,full_name=$3,name_key=lower($3),updated_at=now()
+        WHERE tenant_id=$1 AND id=$2 AND kind='guest'`,
+        [tenantId, guest.personId, name],
+      );
+      if (!rowCount) denied(404);
+    }
     await crmAudit(ctx, "guest_update", guest.personId, Object.keys(input));
     return { guest };
   });

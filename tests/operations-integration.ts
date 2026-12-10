@@ -184,10 +184,24 @@ export async function exerciseOperations(
       kind: "guest",
     });
     personIds.push(guest.id);
+    const registration = randomUUID();
     await migration.query(
       `INSERT INTO app.presence_registered_guests(id,tenant_id,person_id,first_name,last_name,email,reason)
-      VALUES (gen_random_uuid(),$1,$2,'Synthetic','Guest','old@example.test','other')`,
-      [tenantId, guest.id],
+      VALUES ($3,$1,$2,'Synthetic','Guest','old@example.test','other')`,
+      [tenantId, guest.id, registration],
+    );
+    await call("PATCH", crm + "/guests/" + registration, 200, {
+      lastName: "Corrected",
+    });
+    const picker = await call(
+      "GET",
+      crm + "/people/picker?q=Synthetic%20Corrected",
+      200,
+    );
+    assert.ok(
+      picker.people.some(
+        (candidate: { id: string }) => candidate.id === guest.id,
+      ),
     );
     const { row: guestEntry } = await call("POST", crm + "/checkin", 200, {
       personId: guest.id,
