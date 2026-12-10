@@ -23,6 +23,7 @@ import { applicationId as primaryApplicationId } from "../packages/frontend-cont
 import { exerciseTeam } from "./team-integration.ts";
 import { exerciseMembers } from "./members-integration.ts";
 import { exercisePlatformSchema } from "./platform-schema-integration.ts";
+import { exercisePresenceSchema } from "./presence-schema-integration.ts";
 import { exercisePlatformIdentities } from "./platform-identities-integration.ts";
 import { exercisePlatformRoutes } from "./platform-routes-integration.ts";
 if (!local()) throw new Error("Integration fixtures are local-only");
@@ -76,6 +77,13 @@ try {
     );
     proof.push(
       "member platform migration replay, tenant isolation and restricted role grants",
+    );
+    await exercisePresenceSchema(
+      namespaces[primaryApplicationId]!,
+      platformMigration,
+    );
+    proof.push(
+      "Presence people/events migration replay, tenant isolation and restricted role grants",
     );
     await exercisePlatformIdentities(
       namespaces[primaryApplicationId]!,
