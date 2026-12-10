@@ -26,6 +26,7 @@ import { exercisePlatformSchema } from "./platform-schema-integration.ts";
 import { exercisePresenceSchema } from "./presence-schema-integration.ts";
 import { exerciseAtlasBancoSchema } from "./atlas-banco-schema-integration.ts";
 import { exercisePlatformIdentities } from "./platform-identities-integration.ts";
+import { exercisePlatformRoutes } from "./platform-routes-integration.ts";
 if (!local()) throw new Error("Integration fixtures are local-only");
 process.env.FV_LOCAL_AUTH_FIXTURES = "1";
 const db = pool(),
@@ -98,6 +99,14 @@ try {
     );
     proof.push(
       "verified Keycloak identity reconciliation and tenant-private pending report",
+    );
+    await exercisePlatformRoutes(
+      app,
+      platformMigration,
+      namespaces[primaryApplicationId]!,
+    );
+    proof.push(
+      "member platform access, verified-email invitations, administrator actions, balance, calendar, bounties and provider-backed KYC",
     );
   } finally {
     await platformMigration.end();
