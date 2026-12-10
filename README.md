@@ -152,9 +152,10 @@ bounded batches between nightly runs. Door changes stay pending until the door
 bridge acknowledges them through the Presence API; the worker does not call the
 physical door directly.
 
-For rollback, remove `PRESENCE_CRON_ENABLED` (or set it to `false`), re-apply
-the runtime release, and let the worker stop before re-enabling the previous
-scheduler. Do not schedule both systems.
+For rollback, set `PRESENCE_CRON_ENABLED=false` in the approved secret store
+(or remove it from the host secret catalog), re-apply the runtime release, and
+let the worker stop before re-enabling the previous scheduler. Do not schedule
+both systems.
 
 Run `npm run production:bootstrap -- apply` on the deployment runner to generate its private configuration, install the signed runtime, protect SSH through Cloudflare Tunnel and publish Founder Village App on all four production origins. The same command resumes an interrupted deployment. [Production preflight and binding handoff](docs/runbooks/PRODUCTION.md#resume-a-release-blocked-at-preflight)
 

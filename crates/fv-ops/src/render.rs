@@ -47,14 +47,6 @@ fn valid_presence_value(key: &str, value: &str) -> bool {
     key != "PRESENCE_CRON_ENABLED" || matches!(value, "true" | "false")
 }
 
-fn merge_catalog_entries(
-    current: &mut BTreeMap<String, String>,
-    entries: BTreeMap<String, String>,
-) {
-    current.retain(|key, _| !is_presence_name(key.as_str()));
-    current.extend(entries);
-}
-
 /// Merge only the runtime grants carried by the production workstation over
 /// pinned SSH. Provider provisioning credentials and private keys stay off-host.
 pub fn install_catalog(root: &Path, c: &Config, input: impl std::io::Read) -> Result<()> {
@@ -139,7 +131,7 @@ pub fn install_catalog(root: &Path, c: &Config, input: impl std::io::Read) -> Re
             );
         }
     }
-    merge_catalog_entries(&mut current, entries);
+    current.extend(entries);
     private_write(
         &file,
         current
@@ -784,6 +776,25 @@ mod tests {
                 );
             }
 
+            // Explicit disablement overrides prior enablement cleanly.
+            enabled.insert("PRESENCE_CRON_ENABLED", "false");
+            private_write(
+                &root.join("secrets/local.env"),
+                enabled
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}\n"))
+                    .collect::<String>()
+                    .as_bytes(),
+            )?;
+            render(&root, &config)?;
+            let overlay: serde_json::Value = serde_json::from_slice(&fs::read(
+                root.join(".state/local/applications.compose.json"),
+            )?)?;
+            assert_eq!(
+                overlay["services"]["workers"]["environment"]["PRESENCE_CRON_ENABLED"],
+                "false"
+            );
+
             // Invalid PRESENCE_CRON_ENABLED is rejected.
             private_write(
                 &root.join("secrets/local.env"),
@@ -813,37 +824,5 @@ mod tests {
         })();
         fs::remove_dir_all(root)?;
         result
-    }
-
-    #[test]
-    fn merge_catalog_clears_omitted_presence_entries_only() {
-        let mut current = BTreeMap::from([
-            ("CF_READ_TOKEN".into(), "keep-cf".into()),
-            ("PRESENCE_CRON_ENABLED".into(), "true".into()),
-            ("PRESENCE_LUMA_API_KEY".into(), "old-luma".into()),
-            ("HOUSE_API_KEY".into(), "old-house".into()),
-        ]);
-        let incoming = BTreeMap::from([
-            ("HOUSE_API_KEY".into(), "new-house".into()),
-            (
-                "ALERT_WEBHOOK_URL".into(),
-                "https://alerts.example.test".into(),
-            ),
-        ]);
-        merge_catalog_entries(&mut current, incoming);
-        assert_eq!(
-            current.get("CF_READ_TOKEN").map(String::as_str),
-            Some("keep-cf")
-        );
-        assert_eq!(
-            current.get("HOUSE_API_KEY").map(String::as_str),
-            Some("new-house")
-        );
-        assert_eq!(
-            current.get("ALERT_WEBHOOK_URL").map(String::as_str),
-            Some("https://alerts.example.test")
-        );
-        assert!(!current.contains_key("PRESENCE_CRON_ENABLED"));
-        assert!(!current.contains_key("PRESENCE_LUMA_API_KEY"));
     }
 }
