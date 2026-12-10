@@ -18,7 +18,7 @@ import {
 import { registerAdmissionRoutes } from "./crm-admission.ts";
 import { registerCrmPhotos } from "./crm-photos.ts";
 import { retryBancoFaceClock } from "./banco.ts";
-import { lockPresenceWrites } from "./presence/store.ts";
+import { lockPresenceWrites, normalizePhone } from "./presence/store.ts";
 
 export const crmBase = adminBase + "/crm";
 const kind = z.enum(["member", "staff", "guest", "unknown"]);
@@ -504,12 +504,13 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
         : null;
     const email = input.email === undefined ? null : guest.email;
     const phoneChanged = input.whatsapp !== undefined;
+    const phone = guest.whatsapp || null;
     if (name !== null || email !== null || phoneChanged) {
       const { rowCount } = await ctx.c.query(
         `UPDATE app.presence_people SET
         name=COALESCE($3,name),full_name=COALESCE($3,full_name),name_key=COALESCE(lower($3),name_key),
         email=COALESCE($4,email),phone=CASE WHEN $5 THEN $6 ELSE phone END,
-        phone_e164=CASE WHEN $5 AND phone IS DISTINCT FROM $6 THEN NULL ELSE phone_e164 END,updated_at=now()
+        phone_e164=CASE WHEN $5 THEN $7 ELSE phone_e164 END,updated_at=now()
         WHERE tenant_id=$1 AND id=$2 AND kind='guest'`,
         [
           tenantId,
@@ -517,7 +518,8 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
           name,
           email,
           phoneChanged,
-          guest.whatsapp || null,
+          phone,
+          phoneChanged ? normalizePhone(phone) : null,
         ],
       );
       if (!rowCount) denied(404);

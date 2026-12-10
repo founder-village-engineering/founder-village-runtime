@@ -425,6 +425,10 @@ export async function exerciseOperations(
       phone_e164: "+12025550101",
     });
     await call("PATCH", crm + "/guests/" + registration, 200, {
+      whatsapp: "+1 (202) 555-0101",
+    });
+    assert.equal((await guestContacts()).phone_e164, "+12025550101");
+    await call("PATCH", crm + "/guests/" + registration, 200, {
       whatsapp: "+12025550102",
     });
     assert.deepEqual(await guestContacts(), {
@@ -432,7 +436,7 @@ export async function exerciseOperations(
       full_name: "Synthetic Corrected",
       email: "corrected@example.test",
       phone: "+12025550102",
-      phone_e164: null,
+      phone_e164: "+12025550102",
     });
     const { row: guestEntry } = await call("POST", crm + "/checkin", 200, {
       personId: guest.id,
