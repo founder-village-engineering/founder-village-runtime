@@ -38,6 +38,8 @@ Before cutover, configure the runtime API with the following Presence settings t
 | Visit and onboarding (`/api/visita`, `/api/onboarding`, `/api/onboarding/photo`) | `PRESENCE_SESSION_SECRET` (at least 32 characters), `PRESENCE_ORIGIN` (exact HTTPS browser origin; defaults to `https://foundervillage.xyz`), and optional `WIFI_SSID`. Account completion needs a verified Keycloak email and a provisioned active member in the community tenant. |
 | Email and storage | `RESEND_API_KEY` with `PRESENCE_VISIT_EMAIL_FROM` and/or `PRESENCE_ONBOARDING_EMAIL_FROM` to send those messages. For selfies, `PRESENCE_ONBOARDING_SELFIE_BUCKET` can select a separate private bucket; otherwise the private `OBJECT_BUCKET` is used. Reconcile imported selfie keys in the chosen bucket. |
 
+By default visit rate limits use the direct peer IP and ignore forwarded headers. Set `PRESENCE_VISIT_TRUSTED_PROXY_IPS` to a comma-separated list of the immediate ingress proxy's exact IP addresses (no CIDRs) only if that proxy overwrites `X-Forwarded-For` with the verified client IP or appends the verified client IP last. The visit endpoint uses only the rightmost value and only from a listed peer. Do not list addresses shared with untrusted callers.
+
 The standard release renderer does not yet forward these Presence settings. Wire the approved settings into both API colors before cutover. Route only these API paths to the runtime; keep the `/onboarding/:token` page on the frontend with no-referrer and no-index headers. Preserve the original Host and signed request bytes at ingress. Queue consumers and traffic cutover are separate work. Keep the Convex and runtime writers from receiving the same live traffic.
 
 ## Promote and retire

@@ -70,6 +70,7 @@ export function registerPresenceRoutes(app: FastifyInstance, db: pg.Pool) {
   registerVisit(app, {
     origin: origin.origin,
     secret: sessionKey,
+    trustedProxyIps: process.env.PRESENCE_VISIT_TRUSTED_PROXY_IPS,
     submit: (input) => submitVisit(db, input),
     welcome: presenceWelcomeSender(
       mailKey,

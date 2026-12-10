@@ -16,6 +16,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     OIDC_AUDIENCE: "synthetic-presence",
     LOCAL_JWT_SECRET: key(),
     PRESENCE_ORIGIN: "https://presence.example.test",
+    PRESENCE_VISIT_TRUSTED_PROXY_IPS: "",
     HOUSE_API_KEY: key(),
     HA_TO_APP_TOKEN: key(),
     HA_TO_APP_HMAC_SECRET: key(),
@@ -40,6 +41,13 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
   };
   const house = { authorization: `Bearer ${config.HOUSE_API_KEY}` };
   const guestEmail = `${randomUUID()}@example.test`;
+  const proxyIp = "192.0.2.1";
+  const limitedClientIp = "198.51.100.1";
+  const anotherClientIp = "198.51.100.2";
+  const visitIpKey = (ip: string) =>
+    createHmac("sha256", config.PRESENCE_SESSION_SECRET)
+      .update(`visita:ip:${ip}`)
+      .digest("hex");
   const personName = `Synthetic Presence ${randomUUID()}`;
   const stripeName = `Synthetic Stripe ${randomUUID()}`;
   const customer = `cus_${randomUUID().replaceAll("-", "")}`;
@@ -384,6 +392,40 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       (await postVisit({ intent: "lookup", email: guestEmail })).json(),
       { ok: true, next: "reason" },
     );
+    await migration.query(
+      `INSERT INTO app.presence_rate_limits(id,tenant_id,scope,ip,at)
+       SELECT gen_random_uuid(),$1,'visita_lookup',$2,now() FROM generate_series(1,60)`,
+      [communityId, visitIpKey(limitedClientIp)],
+    );
+    const proxyVisit = (
+      server: typeof app,
+      remoteAddress: string,
+      forwarded: string,
+    ) =>
+      server.inject({
+        method: "POST",
+        url: "/api/visita",
+        remoteAddress,
+        headers: { ...origin, "x-forwarded-for": forwarded },
+        payload: { intent: "lookup", email: guestEmail },
+      });
+    expect(await proxyVisit(app, proxyIp, limitedClientIp), 200);
+    process.env.PRESENCE_VISIT_TRUSTED_PROXY_IPS = proxyIp;
+    const proxied = await runtimeApi({ "founder-village-app": api });
+    try {
+      expect(await proxyVisit(proxied, proxyIp, limitedClientIp), 429);
+      expect(
+        await proxyVisit(
+          proxied,
+          proxyIp,
+          `${limitedClientIp}, ${anotherClientIp}`,
+        ),
+        200,
+      );
+      expect(await proxyVisit(proxied, anotherClientIp, limitedClientIp), 200);
+    } finally {
+      await proxied.close();
+    }
 
     const paid = {
       id: invoiceId,
@@ -811,10 +853,11 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
         );
       }
       await c.query(
-        "DELETE FROM app.presence_rate_limits WHERE tenant_id=$1 AND email=$2",
+        "DELETE FROM app.presence_rate_limits WHERE tenant_id=$1 AND (email=$2 OR ip=$3)",
         [
           communityId,
           hmac(config.PRESENCE_SESSION_SECRET, `visita:email:${guestEmail}`),
+          visitIpKey(limitedClientIp),
         ],
       );
       await c.query(

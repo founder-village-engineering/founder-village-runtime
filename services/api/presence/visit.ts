@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { FastifyInstance } from "fastify";
+import { isIP, SocketAddress } from "node:net";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { header, samePresenceOrigin, signed } from "./protocol.ts";
 import {
@@ -256,10 +257,46 @@ export function submitVisit(
   });
 }
 
+function canonicalIp(address: string) {
+  const family = isIP(address);
+  if (!family || address.includes("%")) return undefined;
+  return new SocketAddress({
+    address,
+    family: family === 6 ? "ipv6" : "ipv4",
+  }).address.replace(/^::ffff:(?=\d+\.)/, "");
+}
+
+function visitClientIp(trustedProxyIps: string) {
+  const trusted = new Set(
+    trustedProxyIps
+      .split(",")
+      .map((address) => address.trim())
+      .filter(Boolean)
+      .map((address) => {
+        const ip = canonicalIp(address);
+        if (!ip) throw new Error("invalid PRESENCE_VISIT_TRUSTED_PROXY_IPS");
+        return ip;
+      }),
+  );
+  return (req: FastifyRequest) => {
+    const peer = canonicalIp(req.ip) ?? req.ip;
+    if (!trusted.has(peer)) return peer;
+    const forwarded = header(req, "x-forwarded-for").split(",").at(-1)?.trim();
+    return (forwarded && canonicalIp(forwarded)) || peer;
+  };
+}
+
 export function registerVisit(
   app: FastifyInstance,
-  { origin, secret, submit, welcome }: Options & { origin: string },
+  {
+    origin,
+    secret,
+    submit,
+    welcome,
+    trustedProxyIps = "",
+  }: Options & { origin: string; trustedProxyIps?: string },
 ) {
+  const clientIp = visitClientIp(trustedProxyIps);
   app.register(async (routes) => {
     routes.setErrorHandler((error: { code?: string }, _req, reply) =>
       reply
@@ -270,7 +307,10 @@ export function registerVisit(
       "/api/visita",
       {
         bodyLimit: 8 * 1024,
-        config: { presenceSameOrigin: true },
+        config: {
+          presenceSameOrigin: true,
+          rateLimit: { keyGenerator: clientIp },
+        },
         onRequest: async (req, reply) => {
           if (req.host !== new URL(origin).host) return reply.code(404).send();
           reply.headers({
@@ -311,7 +351,7 @@ export function registerVisit(
         try {
           const result = await submit({
             visit,
-            ip: signed(secret, `visita:ip:${req.ip}`),
+            ip: signed(secret, `visita:ip:${clientIp(req)}`),
             emailKey:
               "email" in visit && visit.email
                 ? signed(secret, `visita:email:${visit.email}`)
