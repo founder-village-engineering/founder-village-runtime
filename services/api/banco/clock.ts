@@ -18,10 +18,22 @@ export function planClock(
 ): PlanClockResult {
   const byDate = new Map(entries.map((e) => [e.entry_date, e]));
   const today = byDate.get(now.date);
+  const yesterday = byDate.get(addDays(now.date, -1));
+  const yesterdaySlot = nextSlot(yesterday);
+  const yesterdayOpen =
+    yesterday && yesterdaySlot > 0 && yesterdaySlot % 2 === 1;
+  const yesterdayTooOld =
+    yesterdayOpen &&
+    overnightTooOld(
+      toMin(yesterday[SLOTS[yesterdaySlot - 1]!]) ?? 0,
+      now.minutes,
+    );
 
   let target: BancoEntryLike | undefined;
   let slot: number;
   if (action === "in") {
+    if (yesterdayOpen && !yesterdayTooOld)
+      return { ok: false, status: 409, error: "You are already clocked in." };
     target = today;
     slot = nextSlot(target);
     if (slot === 4) {
@@ -42,15 +54,12 @@ export function planClock(
       };
     }
   } else {
-    const yesterday = byDate.get(addDays(now.date, -1));
     const ts = nextSlot(today);
-    const ys = nextSlot(yesterday);
     if (today && ts > 0 && ts % 2 === 1) {
       target = today;
       slot = ts;
-    } else if (yesterday && ys > 0 && ys % 2 === 1) {
-      const last = toMin(yesterday[SLOTS[ys - 1]!]) ?? 0;
-      if (overnightTooOld(last, now.minutes)) {
+    } else if (yesterdayOpen) {
+      if (yesterdayTooOld) {
         return {
           ok: false,
           status: 409,
@@ -59,7 +68,7 @@ export function planClock(
         };
       }
       target = yesterday;
-      slot = ys;
+      slot = yesterdaySlot;
     } else {
       return { ok: false, status: 409, error: "You are not clocked in." };
     }
