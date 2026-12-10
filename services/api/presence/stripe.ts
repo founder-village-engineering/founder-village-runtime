@@ -199,13 +199,12 @@ async function invoice(c: pg.PoolClient, input: PresenceStripeInvoiceInput) {
     (
       await c.query(
         `SELECT 1 FROM app.presence_admission_stripe_events
-       WHERE tenant_id=$1 AND stripe_subscription_id IN ($2,$3)
+       WHERE tenant_id=$1 AND stripe_subscription_id=$2
          AND subscription_deleted AND stripe_created_at IS NOT NULL
-         AND ($4::double precision IS NULL OR stripe_created_at>=to_timestamp($4)) LIMIT 1`,
+         AND ($3::double precision IS NULL OR stripe_created_at>=to_timestamp($3)) LIMIT 1`,
         [
           presenceTenant,
-          person?.stripe_subscription_id,
-          input.subscriptionId,
+          input.subscriptionId ?? person?.stripe_subscription_id,
           input.eventCreated,
         ],
       )

@@ -55,6 +55,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
   const actor = `${config.OIDC_ISSUER}|${memberId}`;
   const memberEmail = `${customer}@example.test`;
   const subscription = `sub_${randomUUID().replaceAll("-", "")}`;
+  const replacementSubscription = `sub_${randomUUID().replaceAll("-", "")}`;
   const importedPersonId = randomUUID();
   const importedSubscription = `sub_${randomUUID().replaceAll("-", "")}`;
   const eventUid = randomUUID(),
@@ -77,6 +78,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     unfinishedRenewedId = `evt_${randomUUID().replaceAll("-", "")}`,
     canceledAgainId = `evt_${randomUUID().replaceAll("-", "")}`,
     renewedDuringRevokeId = `evt_${randomUUID().replaceAll("-", "")}`,
+    replacedSubscriptionDeletedId = `evt_${randomUUID().replaceAll("-", "")}`,
+    replacementPaidId = `evt_${randomUUID().replaceAll("-", "")}`,
     deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
   const hmac = (secret: string, value: string) =>
     createHmac("sha256", secret).update(value).digest("hex");
@@ -916,6 +919,43 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       ).rows,
       [{ status: "pending", attempts: 0 }],
     );
+    expect(
+      await stripe({
+        ...deleted,
+        id: replacedSubscriptionDeletedId,
+        created: deleted.created + 5,
+      }),
+      200,
+    );
+    expect(
+      await stripe({
+        ...renewal,
+        id: replacementPaidId,
+        created: deleted.created + 4,
+        data: {
+          object: {
+            ...renewal.data.object,
+            subscription: replacementSubscription,
+          },
+        },
+      }),
+      200,
+    );
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT admission_status,active,stripe_subscription_id FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [communityId, pending.id],
+        )
+      ).rows,
+      [
+        {
+          admission_status: "access_active",
+          active: true,
+          stripe_subscription_id: replacementSubscription,
+        },
+      ],
+    );
     await assert.rejects(
       api.query(
         "INSERT INTO app.presence_rate_limits (id,tenant_id,scope,ip,at) VALUES ($1,$2,'visita_lookup','test',now())",
@@ -968,6 +1008,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
             unfinishedRenewedId,
             canceledAgainId,
             renewedDuringRevokeId,
+            replacedSubscriptionDeletedId,
+            replacementPaidId,
             deletedId,
           ],
         ],
