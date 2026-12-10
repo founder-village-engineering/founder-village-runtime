@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { pool } from "../packages/database/index.ts";
+import { pool, secret } from "../packages/database/index.ts";
 import {
   convexIdentitySnapshot,
   IdentityReconciliationError,
@@ -73,6 +73,7 @@ async function main() {
     );
 
   await outsideCheckout(reportPath);
+  const issuer = secret("OIDC_ISSUER");
   const db = pool("MIGRATION_FOUNDER_VILLAGE_APP_DATABASE_URL");
   try {
     const reportFile = await open(reportPath, "wx", 0o600);
@@ -83,6 +84,7 @@ async function main() {
         tenantId.data,
         source.data,
         realm.data,
+        issuer,
       );
       try {
         await reportFile.writeFile(JSON.stringify(report, null, 2) + "\n");

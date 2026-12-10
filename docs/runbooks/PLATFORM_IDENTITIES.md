@@ -4,7 +4,9 @@ Run this on an isolated database first, with the R-06 import complete for the
 target tenant in `founder-village-app`. This command does not call Keycloak or
 the source system, provision accounts or memberships, or grant application
 roles. Use `MIGRATION_FOUNDER_VILLAGE_APP_DATABASE_URL` (or its `_FILE`
-variant) and the dedicated application migrator role.
+variant) and the dedicated application migrator role. Set `OIDC_ISSUER` (or
+`OIDC_ISSUER_FILE`) to exactly the target API's configured issuer; the command
+uses it to translate Keycloak IDs to the runtime's `issuer|subject` actor keys.
 
 1. Keep the inputs and report in an owner-only directory outside any Git
    checkout. Prepare both JSON files with mode `0600`; do not copy credentials,

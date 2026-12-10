@@ -26,6 +26,8 @@ export type Identity = {
   subject: string;
   claims: Record<string, unknown>;
 };
+export const oidcActor = (issuer: string, subject: string) =>
+  `${issuer}|${subject}`;
 // Requesting acr_values is advisory in OIDC. Enforce the signed result too,
 // including recent authentication and the authorized party for ID tokens.
 export function adminAssurance(
@@ -80,7 +82,7 @@ export async function identity(
     if (!payload.sub || payload.sub.length > 200) denied();
     if (admin && !local()) adminAssurance(payload, audience);
     return {
-      actor: `${issuer}|${payload.sub}`,
+      actor: oidcActor(issuer, payload.sub),
       subject: payload.sub,
       claims: payload,
     };

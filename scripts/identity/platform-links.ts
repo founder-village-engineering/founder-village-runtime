@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { z } from "zod";
+import { oidcActor } from "../../packages/auth/index.ts";
 import { transaction } from "../../packages/database/index.ts";
 import { KEYCLOAK_REALM } from "../../packages/keycloak/realm.ts";
 
@@ -77,6 +78,7 @@ export async function reconcilePlatformIdentities(
   tenant: string,
   source: ConvexSnapshot,
   realm: KeycloakSnapshot,
+  issuer: string,
 ) {
   const sourceUsers = uniqueBy(source.users, (user) => user._id);
   uniqueBy(source.members, (member) => member._id);
@@ -196,7 +198,7 @@ export async function reconcilePlatformIdentities(
       const member = sourceMembers[0]
         ? memberMap.get(sourceMembers[0]._id)!
         : undefined;
-      const actor = candidate.id;
+      const actor = oidcActor(issuer, candidate.id);
       if (
         claimed.has(actor) ||
         (member?.actor && member.actor !== actor) ||

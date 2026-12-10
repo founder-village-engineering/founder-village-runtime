@@ -14,7 +14,9 @@ export async function exercisePlatformIdentities(api: pg.Pool, db: pg.Pool) {
   const batch = randomUUID();
   const otherBatch = randomUUID();
   const member = randomUUID();
-  const actor = randomUUID();
+  const issuer = "https://identity.example.test/realms/founder-village";
+  const subject = randomUUID();
+  const actor = `${issuer}|${subject}`;
   const occupied = randomUUID();
   const formerlyConflicted = randomUUID();
   const withoutMembership = randomUUID();
@@ -69,7 +71,7 @@ export async function exercisePlatformIdentities(api: pg.Pool, db: pg.Pool) {
     realm: "founder-village",
     users: [
       {
-        id: actor,
+        id: subject,
         email: "match@example.test",
         emailVerified: true,
         enabled: true,
@@ -136,13 +138,14 @@ export async function exercisePlatformIdentities(api: pg.Pool, db: pg.Pool) {
       [tenant, anotherTenant],
     );
     await c.query(
-      `INSERT INTO app.memberships(tenant_id,actor) VALUES ($1,$3),($1,$4),($1,$5),($2,$6)`,
+      `INSERT INTO app.memberships(tenant_id,actor) VALUES ($1,$3),($1,$4),($1,$5),($2,$6),($1,$7)`,
       [
         tenant,
         anotherTenant,
         actor,
-        occupied,
-        formerlyConflicted,
+        `${issuer}|${occupied}`,
+        `${issuer}|${formerlyConflicted}`,
+        `${issuer}|${withoutMembership}`,
         withoutMembership,
       ],
     );
@@ -150,7 +153,7 @@ export async function exercisePlatformIdentities(api: pg.Pool, db: pg.Pool) {
       `INSERT INTO app.members(id,tenant_id,actor,full_name,email) VALUES
        ($1,$2,NULL,'Match','match@example.test'),
        (gen_random_uuid(),$2,$3,'Already allocated','occupied@example.test')`,
-      [member, tenant, occupied],
+      [member, tenant, `${issuer}|${occupied}`],
     );
     await c.query(
       `INSERT INTO app.platform_import_batches(id,tenant_id,source_deployment,export_digest,table_counts)
@@ -199,14 +202,22 @@ export async function exercisePlatformIdentities(api: pg.Pool, db: pg.Pool) {
           users: source.users.filter((user) => user._id !== "no-email"),
         },
         realm,
+        issuer,
       ),
       /do not cover the tenant ledger/,
     );
     await assert.rejects(
-      reconcilePlatformIdentities(db, "apply", tenant, source, {
-        ...realm,
-        users: [...realm.users, realm.users[0]!],
-      }),
+      reconcilePlatformIdentities(
+        db,
+        "apply",
+        tenant,
+        source,
+        {
+          ...realm,
+          users: [...realm.users, realm.users[0]!],
+        },
+        issuer,
+      ),
       /duplicate IDs/,
     );
     const plan = await reconcilePlatformIdentities(
@@ -215,6 +226,7 @@ export async function exercisePlatformIdentities(api: pg.Pool, db: pg.Pool) {
       tenant,
       source,
       realm,
+      issuer,
     );
     assert.deepEqual(plan.totals, {
       pending: 5,
@@ -242,11 +254,19 @@ export async function exercisePlatformIdentities(api: pg.Pool, db: pg.Pool) {
     );
     assert.doesNotMatch(JSON.stringify(plan), /@|example\.test/);
     assert(!JSON.stringify(plan).includes(actor));
+    assert(!JSON.stringify(plan).includes(subject));
     assert.deepEqual((await ledger()).rows, before);
     assert.equal(await memberActor(), null);
 
     assert.deepEqual(
-      await reconcilePlatformIdentities(db, "apply", tenant, source, realm),
+      await reconcilePlatformIdentities(
+        db,
+        "apply",
+        tenant,
+        source,
+        realm,
+        issuer,
+      ),
       { ...plan, mode: "apply" },
     );
     assert.equal(await memberActor(), actor);
@@ -270,8 +290,16 @@ export async function exercisePlatformIdentities(api: pg.Pool, db: pg.Pool) {
       before.filter((row) => row.tenant_id === anotherTenant),
     );
     assert.equal(
-      (await reconcilePlatformIdentities(db, "apply", tenant, source, realm))
-        .totals.newlyLinked,
+      (
+        await reconcilePlatformIdentities(
+          db,
+          "apply",
+          tenant,
+          source,
+          realm,
+          issuer,
+        )
+      ).totals.newlyLinked,
       0,
     );
     assert.deepEqual((await ledger()).rows, applied);
