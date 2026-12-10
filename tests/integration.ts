@@ -27,6 +27,7 @@ import { exercisePresenceSchema } from "./presence-schema-integration.ts";
 import { exercisePresenceWorker } from "./presence-worker-integration.ts";
 import { exerciseAtlasBancoSchema } from "./atlas-banco-schema-integration.ts";
 import { exercisePlatformIdentities } from "./platform-identities-integration.ts";
+import { exercisePlatformConvexImport } from "./platform-convex-import-integration.ts";
 import { exercisePlatformRoutes } from "./platform-routes-integration.ts";
 if (!local()) throw new Error("Integration fixtures are local-only");
 process.env.FV_LOCAL_AUTH_FIXTURES = "1";
@@ -109,6 +110,13 @@ try {
     );
     proof.push(
       "verified Keycloak identity reconciliation and tenant-private pending report",
+    );
+    await exercisePlatformConvexImport(
+      namespaces[primaryApplicationId]!,
+      platformMigration,
+    );
+    proof.push(
+      "Convex ZIP rollback, upsert replay, reference and object reconciliation",
     );
     await exercisePlatformRoutes(
       app,
