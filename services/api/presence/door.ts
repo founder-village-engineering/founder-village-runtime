@@ -33,6 +33,7 @@ type DoorPerson = {
   payment_eligible: boolean | null;
   admission_status: string | null;
   door_confirmed_at: Date | null;
+  door_revision: number;
 };
 
 async function claimNonce(db: pg.Pool, nonce: string, now: number) {
@@ -67,7 +68,7 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
         : { status: 409, body: { ok: false, error: "sync_id: already used" } };
     const people = (
       await c.query<DoorPerson>(
-        `SELECT id,source_uuid,name,email,kind,facial_id,payment_eligible,admission_status,door_confirmed_at
+        `SELECT id,source_uuid,name,email,kind,facial_id,payment_eligible,admission_status,door_confirmed_at,door_revision
        FROM app.presence_people WHERE tenant_id=$1 AND source_uuid IS NOT NULL AND kind IN ('member','staff')`,
         [presenceTenant],
       )
@@ -102,7 +103,11 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
       reason: string;
       presence_id: string;
     }[] = [];
-    const matches: { person: DoorPerson; door: string }[] = [];
+    const matches: {
+      person: DoorPerson;
+      door: string;
+      revision: number | null;
+    }[] = [];
     const removals: string[] = [];
     const seen = new Set<string>();
     let unchanged = 0;
@@ -126,6 +131,8 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
         return invalid("roster: identity mismatch");
       if (seen.has(person.id)) return invalid("roster: duplicate person");
       seen.add(person.id);
+      if (row.revision !== null && row.revision > person.door_revision)
+        return invalid("roster: revision ahead of server");
       const reason =
         person.facial_id && person.facial_id !== door
           ? "facial_id_conflict"
@@ -145,7 +152,7 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
           presence_id: person.source_uuid,
           reason,
         });
-      else matches.push({ person, door });
+      else matches.push({ person, door, revision: row.revision });
     }
     for (const row of body.removed) {
       const job = (
@@ -159,7 +166,7 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
       if (job.status === "done") unchanged++;
       else removals.push(job.id);
     }
-    for (const { person, door } of matches) {
+    for (const { person, door, revision } of matches) {
       const transition = person.admission_status === "door_enrollment_pending";
       const activates =
         (transition || person.admission_status === "id_sync_pending") &&
@@ -176,7 +183,7 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
         `UPDATE app.presence_people SET facial_id=$3,admission_status=$4,
           active=CASE WHEN $5 THEN true ELSE active END,
           door_confirmed_at=CASE WHEN $5 THEN coalesce(door_confirmed_at,now()) ELSE door_confirmed_at END,
-          door_synced_revision=CASE WHEN $6 THEN door_revision ELSE door_synced_revision END,
+          door_synced_revision=greatest(door_synced_revision,$6::integer),
           updated_at=CASE WHEN $7 THEN now() ELSE updated_at END WHERE tenant_id=$1 AND id=$2`,
         [
           presenceTenant,
@@ -184,7 +191,9 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
           door,
           next,
           Boolean(activates),
-          Boolean(changed || next === null || next === "access_active"),
+          changed || next === null || next === "access_active"
+            ? revision
+            : null,
           Boolean(changed || transition),
         ],
       );
@@ -207,11 +216,14 @@ async function reconcile(db: pg.Pool, body: SyncBody, hash: string) {
         if (!person.door_confirmed_at)
           await doorAudit(c, person.source_uuid, "door_confirmed");
       }
-      await c.query(
-        `UPDATE app.presence_door_access_jobs SET status='done',updated_at=now()
-         WHERE tenant_id=$1 AND person_id=$2 AND change='restored' AND status='pending' AND facial_id=$3`,
-        [presenceTenant, person.id, door],
-      );
+      if (revision !== null)
+        await c.query(
+          `UPDATE app.presence_door_access_jobs j SET status='done',updated_at=now()
+           FROM app.presence_people p WHERE (p.tenant_id,p.id)=(j.tenant_id,j.person_id)
+             AND j.tenant_id=$1 AND j.person_id=$2 AND j.change='restored'
+             AND j.status='pending' AND j.facial_id=$3 AND p.door_revision=$4`,
+          [presenceTenant, person.id, door, revision],
+        );
     }
     await c.query(
       "UPDATE app.presence_door_access_jobs SET status='done',updated_at=now() WHERE tenant_id=$1 AND id=ANY($2::uuid[])",
@@ -305,7 +317,7 @@ async function listChanges(db: pg.Pool) {
        AND (j.change='removed' OR p.selfie_object_key IS NOT NULL)
        AND (j.id IS NOT NULL OR (p.admission_status IS DISTINCT FROM 'access_expired'
          AND ((p.admission_status='door_enrollment_pending' AND p.facial_id IS NULL)
-           OR (p.facial_id IS NOT NULL AND p.door_revision>p.door_synced_revision))))
+           OR (p.facial_id IS NOT NULL AND p.door_revision>coalesce(p.door_synced_revision,-1)))))
      ORDER BY p.door_revision,p.source_uuid,j.id`,
           [presenceTenant],
         )

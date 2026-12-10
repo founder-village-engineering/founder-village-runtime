@@ -6,6 +6,7 @@ type RosterRow = {
   door_user_id: string;
   presence_id: string | null;
   email: string | null;
+  revision: number | null;
 };
 type RemovedRow = { presence_id: string; door_user_id: string };
 export type SyncBody = {
@@ -105,7 +106,21 @@ export function parseDoorSync(
     const email = parseEmail(row.email);
     if (email === undefined)
       return { ok: false, error: "roster: email invalid" };
-    roster.push({ door_user_id: door, presence_id: presenceId, email });
+    const revision = row.revision ?? null;
+    if (
+      revision !== null &&
+      (typeof revision !== "number" ||
+        !Number.isInteger(revision) ||
+        revision < 0 ||
+        revision > 2147483647)
+    )
+      return { ok: false, error: "roster: revision invalid" };
+    roster.push({
+      door_user_id: door,
+      presence_id: presenceId,
+      email,
+      revision,
+    });
   }
   if (enrolled) {
     const hit = roster.some(

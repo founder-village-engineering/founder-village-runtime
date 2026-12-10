@@ -43,6 +43,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
   const importedSubscription = `sub_${randomUUID().replaceAll("-", "")}`;
   const eventUid = randomUUID(),
     syncId = randomUUID(),
+    currentSyncId = randomUUID(),
     wrongNonce = randomUUID();
   const invoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
     importedReceiptId = `evt_${randomUUID().replaceAll("-", "")}`,
@@ -267,10 +268,34 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     expect(await door(`${doorPath}/health`, undefined, wrongNonce), 200);
     expect(await door(`${doorPath}/health`, undefined, wrongNonce), 401);
     expect(await door(`${doorPath}/changes`), 200);
+    await migration.query(
+      `UPDATE app.presence_people SET door_revision=2,door_synced_revision=1,selfie_object_key='fixture'
+       WHERE tenant_id=$1 AND id=$2`,
+      [communityId, personId],
+    );
+    const doorRevision = async () =>
+      (await door(`${doorPath}/changes`))
+        .json()
+        .members.find(
+          (p: { presence_id: string }) => p.presence_id === personId,
+        )?.revision;
+    const fetchedRevision = await doorRevision();
+    assert.equal(fetchedRevision, 2);
+    await migration.query(
+      "UPDATE app.presence_people SET door_revision=3 WHERE tenant_id=$1 AND id=$2",
+      [communityId, personId],
+    );
     const roster = {
       sync_id: syncId,
       enrolled: null,
-      roster: [{ presence_id: personId, door_user_id: face, email: null }],
+      roster: [
+        {
+          presence_id: personId,
+          door_user_id: face,
+          email: null,
+          revision: fetchedRevision,
+        },
+      ],
     };
     const reconciled = await door(doorPath, JSON.stringify(roster));
     expect(reconciled, 200);
@@ -283,6 +308,20 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       await door(doorPath, JSON.stringify({ ...roster, roster: [] })),
       409,
     );
+    const currentRevision = await doorRevision();
+    assert.equal(currentRevision, 3);
+    expect(
+      await door(
+        doorPath,
+        JSON.stringify({
+          ...roster,
+          sync_id: currentSyncId,
+          roster: [{ ...roster.roster[0], revision: currentRevision }],
+        }),
+      ),
+      200,
+    );
+    assert.equal(await doorRevision(), undefined);
 
     const visit = {
       intent: "register",
@@ -584,8 +623,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
         [communityId, nonces],
       );
       await c.query(
-        "DELETE FROM app.presence_door_sync_receipts WHERE tenant_id=$1 AND sync_id=$2",
-        [communityId, syncId],
+        "DELETE FROM app.presence_door_sync_receipts WHERE tenant_id=$1 AND sync_id IN ($2,$3)",
+        [communityId, syncId, currentSyncId],
       );
       await c.query(
         "DELETE FROM app.presence_haus_access_events WHERE tenant_id=$1 AND event_uid=$2",
