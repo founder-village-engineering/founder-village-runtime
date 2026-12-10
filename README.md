@@ -129,11 +129,13 @@ bin/fv backup restore-drill
 The runtime's `workers` service runs Presence for the existing member-platform
 community. Leave `PRESENCE_CRON_ENABLED` unset (or `false`) until the Presence
 data has been imported and the old Convex/Express schedulers have been disabled.
-Set it to `true` in the runtime environment and recreate the worker to enable
-the daily 01:00 UTC checkout and expiry job. The worker picks up the latest
-missed slot on startup without replaying older slots.
+Production catalog wiring and worker enablement are deferred to the cutover
+follow-up; do not add these settings to the production secret catalog yet.
+In an isolated environment, set `PRESENCE_CRON_ENABLED=true` and recreate the
+worker to enable daily checkout and expiry at 01:00 UTC. The worker picks up
+the latest missed slot on startup without replaying older slots.
 
-Provide optional integration settings via approved runtime secret stores:
+For isolated testing, the worker accepts these optional integration settings:
 `PRESENCE_LUMA_API_KEY` (the membership calendar) and the wanted
 `LUMA_TIER_NOMADIC`, `LUMA_TIER_RESIDENCE`, and `LUMA_TIER_FELLOW` for grants;
 `BANCO_FACE_KEY` for Banco delivery; and `AUTH_RESEND_KEY` (or `RESEND_API_KEY`)
