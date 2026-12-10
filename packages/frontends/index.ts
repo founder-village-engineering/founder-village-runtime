@@ -59,7 +59,7 @@ export function usesOneAliasFormat(frontend: {
 
 const applicationRoutes: Partial<Record<string, RegExp>> = {
   "founder-village-app":
-    /^\/(?:food-deliveries(?:\/tenants)?|founders\/me|expenses|members\/(?:me|profile|delete|membership|directory(?:\/[^/]+\/whatsapp)?|checkout(?:\/[^/]+\/(?:open|check|cancel))?))$/,
+    /^\/(?:food-deliveries(?:\/tenants)?|founders\/me|expenses|members\/(?:me|profile|delete|membership|directory(?:\/[^/]+\/whatsapp)?|checkout(?:\/[^/]+\/(?:open|check|cancel))?|access|balance|calendar|bounties|kyc|admin\/(?:access|invites|decision|audit|balance|member-since|applications|application-note|metrics|calendar|bounties)))$/,
   "founder-village-team":
     /^\/team\/(?:tenants|capabilities|bots(?:\/[^/]+)?|conversations(?:\/[^/]+(?:\/messages(?:\/[^/]+\/content)?|\/replies)?)?|engineering\/items(?:\/[^/]+\/status)?)$/,
 };
