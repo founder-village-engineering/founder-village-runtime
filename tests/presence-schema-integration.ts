@@ -18,7 +18,31 @@ const migratorOnly = [
   "presence_door_sync_nonces",
   "presence_door_sync_receipts",
 ];
-const presenceTables = [...adminReadable, ...migratorOnly];
+const admissionAdminReadable = [
+  "presence_admin_audits",
+  "presence_admission_audits",
+  "presence_identity_conflicts",
+  "presence_admission_exceptions",
+  "presence_membership_reminders",
+  "presence_luma_grants",
+  "presence_luma_revokes",
+  "presence_leads",
+  "presence_face_clock_ins",
+  "presence_person_photos",
+];
+const admissionMigratorOnly = [
+  "presence_admission_stripe_events",
+  "presence_onboarding_replacement_invites",
+  "presence_onboarding_invites",
+  "presence_member_credentials",
+  "presence_rate_limits",
+];
+const presenceTables = [
+  ...adminReadable,
+  ...migratorOnly,
+  ...admissionAdminReadable,
+  ...admissionMigratorOnly,
+];
 
 export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
   const history = () =>
@@ -31,6 +55,11 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
     original.rows.some(
       (row) =>
         row.name === "founder-village-app/008_presence_people_events.sql",
+    ),
+  );
+  assert(
+    original.rows.some(
+      (row) => row.name === "founder-village-app/009_presence_admission.sql",
     ),
   );
   await migrate(migration, "app", "founder-village-app");
@@ -47,6 +76,7 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
   );
   const { rows: privileges } = await migration.query(
     `SELECT role, relation, has_table_privilege(role, 'app.' || relation, 'SELECT') AS reads,
+            has_any_column_privilege(role, 'app.' || relation, 'SELECT') AS reads_columns,
             has_table_privilege(role, 'app.' || relation, 'INSERT, UPDATE, DELETE, TRUNCATE') AS writes
        FROM unnest($1::text[]) AS role CROSS JOIN unnest($2::text[]) AS relation`,
     [
@@ -56,13 +86,13 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
       presenceTables,
     ],
   );
-  for (const { role, relation, reads, writes } of privileges) {
-    assert.equal(
-      reads,
+  for (const { role, relation, reads, reads_columns, writes } of privileges) {
+    const canRead =
       role.endsWith("_migrator") ||
-        (role.endsWith("_api") && adminReadable.includes(relation)),
-      `${role}: ${relation}`,
-    );
+      (role.endsWith("_api") &&
+        [...adminReadable, ...admissionAdminReadable].includes(relation));
+    assert.equal(reads, canRead, `${role}: ${relation}`);
+    assert.equal(reads_columns, canRead, `${role}: ${relation}`);
     assert.equal(writes, role.endsWith("_migrator"), `${role}: ${relation}`);
   }
 
@@ -89,6 +119,8 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
   ];
   const adminActor = "presence-admin-" + administrator;
   const memberActor = "presence-member-" + member;
+  const invite = randomUUID();
+  const photoKey = `${tenantId}/presence/${memberPerson}/fixture.webp`;
   const asActor = <T>(
     actor: string,
     tenant: string,
@@ -180,6 +212,45 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
        VALUES (gen_random_uuid(),$1,$2,'removed','pending','door-1')`,
       [tenantId, memberPerson],
     );
+    await c.query(
+      `INSERT INTO app.presence_admission_exceptions(id,tenant_id,person_id,reason,opened_at)
+       VALUES (gen_random_uuid(),$1,$2,'photo_rejected',now())`,
+      [tenantId, memberPerson],
+    );
+    await c.query(
+      `INSERT INTO app.presence_leads(id,tenant_id,person_id,email,tags,event_approved_count,
+          event_checked_in_count,source,created_at,updated_at)
+       VALUES (gen_random_uuid(),$1,$2,'lead@example.test',ARRAY['fixture'],1,0,'luma_import',now(),now()),
+              (gen_random_uuid(),$3,$4,'lead@example.test',ARRAY['other'],1,0,'luma_import',now(),now())`,
+      [tenantId, memberPerson, otherTenant, otherPerson],
+    );
+    await c.query(
+      `INSERT INTO app.presence_person_photos(id,tenant_id,person_id,object_key,mime,updated_at)
+       VALUES (gen_random_uuid(),$1,$2,$3,'image/webp',now())`,
+      [tenantId, memberPerson, photoKey],
+    );
+    await c.query(
+      `INSERT INTO app.presence_admission_stripe_events(id,tenant_id,event_id,received_at)
+       VALUES (gen_random_uuid(),$1,'fixture-stripe-event',now()),
+              (gen_random_uuid(),$2,'fixture-stripe-event',now())`,
+      [tenantId, otherTenant],
+    );
+    await c.query(
+      `INSERT INTO app.presence_onboarding_invites(id,tenant_id,person_id,created_at,token_hash,email_due)
+       VALUES ($1,$2,$3,now(),repeat('a',64),true)`,
+      [invite, tenantId, memberPerson],
+    );
+    await c.query(
+      `INSERT INTO app.presence_onboarding_replacement_invites(id,tenant_id,source_invite_id,
+          source_token_hash,token_hash,expires_at)
+       VALUES (gen_random_uuid(),$1,$2,repeat('a',64),repeat('b',64),now()+interval '1 day')`,
+      [tenantId, invite],
+    );
+    await c.query(
+      `INSERT INTO app.presence_member_credentials(id,tenant_id,person_id,login_email,password_hash,created_at,updated_at)
+       VALUES (gen_random_uuid(),$1,$2,'archive@example.test','synthetic-hash',now(),now())`,
+      [tenantId, memberPerson],
+    );
   });
 
   try {
@@ -188,7 +259,10 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
         (await c.query("SELECT id FROM app.presence_people")).rows,
         [{ id: memberPerson }],
       );
-      for (const relation of adminReadable.slice(1))
+      for (const relation of [
+        ...adminReadable.slice(1),
+        ...admissionAdminReadable,
+      ])
         assert.equal(
           (await c.query(`SELECT * FROM app.${relation}`)).rowCount,
           0,
@@ -213,13 +287,27 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
           .rowCount,
         2,
       );
+      assert.deepEqual(
+        (await c.query("SELECT tags FROM app.presence_leads")).rows,
+        [{ tags: ["fixture"] }],
+      );
+      assert.deepEqual(
+        (await c.query("SELECT object_key FROM app.presence_person_photos"))
+          .rows,
+        [{ object_key: photoKey }],
+      );
+      assert.equal(
+        (await c.query("SELECT id FROM app.presence_admission_exceptions"))
+          .rowCount,
+        1,
+      );
       await assert.rejects(
         c.query("SELECT * FROM app.presence_door_sync_nonces"),
         { code: "42501" },
       );
     });
     await asActor(adminActor, otherTenant, async (c) => {
-      for (const relation of adminReadable)
+      for (const relation of [...adminReadable, ...admissionAdminReadable])
         assert.equal(
           (await c.query(`SELECT * FROM app.${relation}`)).rowCount,
           0,
@@ -269,9 +357,50 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
       ),
       { code: "23514" },
     );
+    for (const relation of admissionMigratorOnly) {
+      await assert.rejects(
+        asActor(adminActor, tenantId, (c) =>
+          c.query(`SELECT * FROM app.${relation}`),
+        ),
+        { code: "42501" },
+      );
+    }
+    await assert.rejects(
+      asActor(adminActor, tenantId, (c) =>
+        c.query("DELETE FROM app.presence_leads"),
+      ),
+      { code: "42501" },
+    );
+    await assert.rejects(
+      migration.query(
+        `INSERT INTO app.presence_person_photos(id,tenant_id,person_id,object_key,mime,updated_at)
+         VALUES (gen_random_uuid(),$1,$2,$3,'image/webp',now())`,
+        [tenantId, otherPerson, photoKey],
+      ),
+      { code: "23503" },
+    );
+    await assert.rejects(
+      migration.query(
+        `INSERT INTO app.presence_onboarding_replacement_invites(id,tenant_id,source_invite_id,
+            source_token_hash,token_hash,expires_at)
+         VALUES (gen_random_uuid(),$1,$2,repeat('a',64),repeat('b',64),now())`,
+        [otherTenant, invite],
+      ),
+      { code: "23503" },
+    );
+    await assert.rejects(
+      migration.query(
+        `INSERT INTO app.presence_admission_stripe_events(id,tenant_id,event_id,received_at)
+         VALUES (gen_random_uuid(),$1,'fixture-stripe-event',now())`,
+        [tenantId],
+      ),
+      { code: "23505" },
+    );
   } finally {
     await transaction(migration, async (c) => {
       for (const relation of [
+        ...admissionMigratorOnly,
+        ...admissionAdminReadable,
         "presence_door_access_jobs",
         "presence_door_sync_receipts",
         "presence_door_sync_nonces",

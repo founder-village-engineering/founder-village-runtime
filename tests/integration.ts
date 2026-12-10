@@ -82,7 +82,7 @@ try {
       platformMigration,
     );
     proof.push(
-      "Presence people/events migration replay, tenant isolation and restricted role grants",
+      "Presence people, events and admission migration replay, tenant isolation and restricted role grants",
     );
     await exercisePlatformIdentities(
       namespaces[primaryApplicationId]!,

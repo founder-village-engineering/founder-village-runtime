@@ -23,6 +23,10 @@ With writers still frozen, repeat against the same destination with `-v apply=on
 
 If legacy storage objects exist, reconcile their exact keys from the old application prefixes to the new namespace and any remapped tenant IDs. Review administrator grants independently. Grant the new namespace only to identities approved for its combined scope. Reconcile old control operations and monitor entries with the retired namespaces.
 
+## Presence admission data
+
+Presence migration `009_presence_admission.sql` adds schema for admission, audits, onboarding, leads, and integration queues. The migrator owns imports; processing and runtime writes are separate work. The API can read operational rows only as a member platform admin in the current tenant. Stripe receipts, onboarding invite digests, legacy credential hashes, and rate-limit rows are migrator-only. Legacy credentials are not used for sign-in. Copy photo objects to `OBJECT_BUCKET` and store their object keys in `app.presence_person_photos`, not bytes or signed URLs.
+
 ## Promote and retire
 
 - Release the compatible runtime and the two surviving frontend builds through the signed release and Pages procedures. Verify new Hasura source consistency, authorization for both product apps, authenticated Members and delivery persistence, Team access, and denial of the retired app IDs and origins. Reconcile both release colors, the admin pin, workers, and host service state. [Signed releases](DEPLOYMENT.md)
