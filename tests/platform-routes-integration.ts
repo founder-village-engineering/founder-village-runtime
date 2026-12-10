@@ -269,6 +269,26 @@ export async function exercisePlatformRoutes(
         await request(memberToken, "bounties?audience=member", 200)
       ).bounties.some((row: { key: string }) => row.key === bounty.key),
     );
+    const importedKey = `legacyxx${stamp.slice(8)}`;
+    await migration.query(
+      `INSERT INTO app.member_bounties(id,tenant_id,key,title,description,audience,status,action_url,version)
+       VALUES(gen_random_uuid(),$1,$2,'Imported bounty','Fixture','member','draft','',1)`,
+      [communityId, importedKey],
+    );
+    const editedImport = await request(adminToken, "admin/bounties", 200, {
+      ...bounty,
+      key: importedKey,
+      version: 1,
+    });
+    assert.equal(editedImport.bounty.key, importedKey);
+    assert.equal(editedImport.bounty.version, 2);
+    await request(
+      adminToken,
+      "admin/bounties",
+      200,
+      { key: importedKey, version: 2 },
+      "DELETE",
+    );
     await request(adminToken, "admin/metrics", 200);
     assert.equal((await request(memberToken, "kyc", 200)).status, "required");
     const started = await request(memberToken, "kyc", 200, {});

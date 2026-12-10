@@ -54,7 +54,7 @@ const calendarInput = z
   .strict()
   .refine(({ start, end }) => end > start);
 const bountyKey = {
-  key: uuid,
+  key: z.string().min(1).max(256),
   version: z.number().int().min(0).max(2147483646),
 };
 const bountySave = z
