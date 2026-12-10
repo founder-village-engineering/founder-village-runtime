@@ -22,6 +22,7 @@ import { migrate } from "../packages/database/migrate.ts";
 import { applicationId as primaryApplicationId } from "../packages/frontend-contracts/founder-village-app/index.ts";
 import { exerciseTeam } from "./team-integration.ts";
 import { exerciseMembers } from "./members-integration.ts";
+import { exercisePlatformSchema } from "./platform-schema-integration.ts";
 if (!local()) throw new Error("Integration fixtures are local-only");
 process.env.FV_LOCAL_AUTH_FIXTURES = "1";
 const db = pool(),
@@ -65,6 +66,18 @@ try {
   proof.push(
     "member signup, contact consent, ownership, checkout replay, verified Stripe/SOL/USDC settlement, and deletion",
   );
+  const platformMigration = pool("MIGRATION_FOUNDER_VILLAGE_APP_DATABASE_URL");
+  try {
+    await exercisePlatformSchema(
+      namespaces[primaryApplicationId]!,
+      platformMigration,
+    );
+    proof.push(
+      "member platform migration replay, tenant isolation and restricted role grants",
+    );
+  } finally {
+    await platformMigration.end();
+  }
   assert.equal((await app.inject({ url: "/records" })).statusCode, 401);
   assert.equal(
     (
