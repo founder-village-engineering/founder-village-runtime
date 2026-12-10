@@ -59,6 +59,11 @@ export async function runLumaGrant(
          AND p.kind='member' AND p.payment_eligible AND p.onboarding_step='done'
          AND p.tier=g.tier AND p.admission_status IS DISTINCT FROM 'access_expired'
          AND (p.membership_ends_at IS NULL OR p.membership_ends_at>now())
+         AND NOT EXISTS (
+           SELECT 1 FROM app.presence_luma_revokes r
+           WHERE (r.tenant_id,r.person_id)=(g.tenant_id,g.person_id) AND r.status='pending'
+             AND r.attempts>0 AND r.next_attempt_at>now() AND r.updated_at>now()-interval '2 minutes'
+         )
        ORDER BY g.updated_at,g.id LIMIT 1 FOR UPDATE OF g,p SKIP LOCKED
      )
      UPDATE app.presence_luma_grants g SET attempts=g.attempts+1,updated_at=now()
@@ -128,7 +133,14 @@ export async function runLumaRevoke(db: pg.Pool, key: string) {
        WHERE tenant_id=$1 AND id=$2 AND admission_status='access_expired' FOR UPDATE`,
       [communityId, claim.person_id],
     );
-    if (!expired) return;
+    if (!expired) {
+      await c.query(
+        `UPDATE app.presence_luma_revokes SET next_attempt_at=NULL,updated_at=now()
+         WHERE tenant_id=$1 AND id=$2 AND attempts=$3 AND next_attempt_at=$4 AND status='pending'`,
+        [communityId, claim.id, claim.attempts, claim.lease],
+      );
+      return;
+    }
     const failed =
       result.error && (claim.attempts >= 5 || result.error === "ambiguous");
     const status = failed ? "failed" : result.error ? "pending" : "declined";

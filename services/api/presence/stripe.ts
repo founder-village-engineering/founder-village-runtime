@@ -323,7 +323,10 @@ export async function queueLumaGrant(
       `UPDATE app.presence_luma_grants g SET tier=p.tier,status='pending',attempts=0,
        updated_at=now(),luma_membership_id=NULL,http_status=NULL
      FROM app.presence_people p WHERE (g.tenant_id,g.person_id)=(p.tenant_id,p.id)
-       AND p.tenant_id=$1 AND p.id=$2 AND g.status='revoked'
+       AND p.tenant_id=$1 AND p.id=$2 AND (g.status='revoked' OR EXISTS (
+         SELECT 1 FROM app.presence_luma_revokes r
+         WHERE (r.tenant_id,r.person_id)=(g.tenant_id,g.person_id) AND r.status='pending'
+       ))
        AND p.kind='member' AND p.payment_eligible AND p.onboarding_step='done'
        AND p.tier IN ('nomadic','residence','fellow')`,
       [presenceTenant, personId],
@@ -418,17 +421,21 @@ function subscription(
           person.admission_status,
           "access_expired",
         );
-        await c.query(
-          `WITH existing AS (
-             SELECT id FROM app.presence_luma_revokes WHERE tenant_id=$2 AND person_id=$3 ORDER BY updated_at DESC LIMIT 1
+      }
+      await c.query(
+        `WITH existing AS (
+             SELECT id FROM app.presence_luma_revokes WHERE tenant_id=$2 AND person_id=$3 ORDER BY updated_at DESC,id DESC LIMIT 1
            ), renewed AS (
              UPDATE app.presence_luma_revokes SET status='pending',attempts=0,http_status=NULL,
-               last_error=NULL,next_attempt_at=NULL,updated_at=now() WHERE id IN (SELECT id FROM existing) AND status<>'declined'
+               last_error=NULL,next_attempt_at=NULL,updated_at=now() WHERE id IN (SELECT id FROM existing)
+               AND NOT (status='pending' AND attempts>0 AND next_attempt_at IS NOT NULL
+                 AND next_attempt_at>now() AND updated_at>now()-interval '2 minutes')
            )
            INSERT INTO app.presence_luma_revokes (id,tenant_id,person_id,status,attempts,updated_at)
            SELECT $1,$2,$3,'pending',0,now() WHERE NOT EXISTS (SELECT 1 FROM existing)`,
-          [randomUUID(), presenceTenant, person.id],
-        );
+        [randomUUID(), presenceTenant, person.id],
+      );
+      if (expires) {
         const face = person.facial_id;
         if (face && face === face.trim() && face.length <= 60)
           await c.query(

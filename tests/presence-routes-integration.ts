@@ -74,6 +74,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
     staleInvoiceId = `evt_${randomUUID().replaceAll("-", "")}`,
     unfinishedDeletedId = `evt_${randomUUID().replaceAll("-", "")}`,
     unfinishedRenewedId = `evt_${randomUUID().replaceAll("-", "")}`,
+    canceledAgainId = `evt_${randomUUID().replaceAll("-", "")}`,
+    renewedDuringRevokeId = `evt_${randomUUID().replaceAll("-", "")}`,
     deletedId = `evt_${randomUUID().replaceAll("-", "")}`;
   const hmac = (secret: string, value: string) =>
     createHmac("sha256", secret).update(value).digest("hex");
@@ -838,6 +840,54 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
         .rowCount,
       0,
     );
+    await migration.query(
+      "UPDATE app.presence_luma_revokes SET status='declined',attempts=1 WHERE tenant_id=$1 AND person_id=$2",
+      [communityId, pending.id],
+    );
+    expect(
+      await stripe({
+        ...deleted,
+        id: canceledAgainId,
+        created: deleted.created + 2,
+      }),
+      200,
+    );
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT status,attempts FROM app.presence_luma_revokes WHERE tenant_id=$1 AND person_id=$2",
+          [communityId, pending.id],
+        )
+      ).rows,
+      [{ status: "pending", attempts: 0 }],
+    );
+    await transaction(migration, async (c) => {
+      await c.query(
+        "UPDATE app.presence_luma_grants SET status='granted',attempts=1 WHERE tenant_id=$1 AND person_id=$2",
+        [communityId, pending.id],
+      );
+      await c.query(
+        "UPDATE app.presence_luma_revokes SET attempts=1,updated_at=now(),next_attempt_at=now()+interval '2 minutes' WHERE tenant_id=$1 AND person_id=$2",
+        [communityId, pending.id],
+      );
+    });
+    expect(
+      await stripe({
+        ...renewal,
+        id: renewedDuringRevokeId,
+        created: deleted.created + 3,
+      }),
+      200,
+    );
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT status,attempts FROM app.presence_luma_grants WHERE tenant_id=$1 AND person_id=$2",
+          [communityId, pending.id],
+        )
+      ).rows,
+      [{ status: "pending", attempts: 0 }],
+    );
     await assert.rejects(
       api.query(
         "INSERT INTO app.presence_rate_limits (id,tenant_id,scope,ip,at) VALUES ($1,$2,'visita_lookup','test',now())",
@@ -888,6 +938,8 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
             staleInvoiceId,
             unfinishedDeletedId,
             unfinishedRenewedId,
+            canceledAgainId,
+            renewedDuringRevokeId,
             deletedId,
           ],
         ],
