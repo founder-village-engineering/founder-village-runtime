@@ -24,6 +24,7 @@ import { exerciseTeam } from "./team-integration.ts";
 import { exerciseMembers } from "./members-integration.ts";
 import { exercisePlatformSchema } from "./platform-schema-integration.ts";
 import { exercisePresenceSchema } from "./presence-schema-integration.ts";
+import { exercisePlatformIdentities } from "./platform-identities-integration.ts";
 if (!local()) throw new Error("Integration fixtures are local-only");
 process.env.FV_LOCAL_AUTH_FIXTURES = "1";
 const db = pool(),
@@ -82,6 +83,13 @@ try {
     );
     proof.push(
       "Presence people/events migration replay, tenant isolation and restricted role grants",
+    );
+    await exercisePlatformIdentities(
+      namespaces[primaryApplicationId]!,
+      platformMigration,
+    );
+    proof.push(
+      "verified Keycloak identity reconciliation and tenant-private pending report",
     );
   } finally {
     await platformMigration.end();
