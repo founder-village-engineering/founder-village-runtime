@@ -248,7 +248,7 @@ async function advance(
       (
         await c.query(
           `SELECT 1 FROM app.presence_people p WHERE tenant_id=$1 AND id<>$2 AND
-       (member_id=$3 OR (NOT $5 AND (lower(email)=$4 OR EXISTS (
+       (member_id=$3 OR (p.kind='member' AND NOT $5 AND (lower(email)=$4 OR EXISTS (
           SELECT 1 FROM app.presence_person_emails a WHERE a.tenant_id=p.tenant_id AND a.person_id=p.id AND lower(a.email)=$4
        )))) LIMIT 1`,
           [presenceTenant, row.id, member, email, Boolean(row.member_id)],

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { SignJWT } from "jose";
 import type pg from "pg";
 import { api as runtimeApi } from "../services/api/app.ts";
 import { communityId } from "../packages/frontend-contracts/founder-village-app/members.ts";
@@ -10,6 +11,10 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
   const face = randomUUID();
   const staffSlug = key();
   const config = {
+    FV_ENV: "local",
+    OIDC_ISSUER: "https://identity.example.test",
+    OIDC_AUDIENCE: "synthetic-presence",
+    LOCAL_JWT_SECRET: key(),
     PRESENCE_ORIGIN: "https://presence.example.test",
     HOUSE_API_KEY: key(),
     HA_TO_APP_TOKEN: key(),
@@ -38,6 +43,9 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
   const personName = `Synthetic Presence ${randomUUID()}`;
   const stripeName = `Synthetic Stripe ${randomUUID()}`;
   const customer = `cus_${randomUUID().replaceAll("-", "")}`;
+  const memberId = randomUUID();
+  const actor = `${config.OIDC_ISSUER}|${memberId}`;
+  const memberEmail = `${customer}@example.test`;
   const subscription = `sub_${randomUUID().replaceAll("-", "")}`;
   const importedPersonId = randomUUID();
   const importedSubscription = `sub_${randomUUID().replaceAll("-", "")}`;
@@ -381,7 +389,7 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       data: {
         object: {
           customer,
-          customer_email: `${customer}@example.test`,
+          customer_email: memberEmail,
           customer_name: stripeName,
           subscription,
           lines: {
@@ -574,6 +582,58 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       }),
       400,
     );
+    await transaction(migration, async (c) => {
+      await c.query(
+        "INSERT INTO app.memberships(tenant_id,actor) VALUES ($1,$2)",
+        [communityId, actor],
+      );
+      await c.query(
+        "INSERT INTO app.members(id,tenant_id,actor,full_name,email) VALUES ($1,$2,$3,$4,$5)",
+        [memberId, communityId, actor, stripeName, memberEmail],
+      );
+      await c.query(
+        `INSERT INTO app.presence_person_emails(id,tenant_id,person_id,email,source)
+         SELECT gen_random_uuid(),tenant_id,id,$3,'checkin' FROM app.presence_people WHERE tenant_id=$1 AND email=$2`,
+        [communityId, guestEmail, memberEmail],
+      );
+      await c.query(
+        "UPDATE app.presence_people SET onboarding_step='account',selfie_object_key='fixture' WHERE tenant_id=$1 AND id=$2",
+        [communityId, pending.id],
+      );
+    });
+    const token = await new SignJWT({
+      email: memberEmail,
+      email_verified: true,
+    })
+      .setProtectedHeader({ alg: "HS256" })
+      .setSubject(memberId)
+      .setIssuer(config.OIDC_ISSUER)
+      .setAudience(config.OIDC_AUDIENCE)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(new TextEncoder().encode(config.LOCAL_JWT_SECRET));
+    expect(
+      await app.inject({
+        method: "POST",
+        url: "/api/onboarding",
+        headers: { ...origin, cookie, authorization: `Bearer ${token}` },
+        payload: {
+          token: invite,
+          action: "advance",
+          input: { step: "account" },
+        },
+      }),
+      200,
+    );
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT member_id,onboarding_step FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [communityId, pending.id],
+        )
+      ).rows,
+      [{ member_id: memberId, onboarding_step: "done" }],
+    );
     const deleted = {
       id: deletedId,
       type: "customer.subscription.deleted",
@@ -673,6 +733,14 @@ export async function exercisePresenceRoutes(api: pg.Pool, migration: pg.Pool) {
       await c.query(
         "DELETE FROM app.presence_people WHERE tenant_id=$1 AND id=ANY($2::uuid[])",
         [communityId, ids],
+      );
+      await c.query("DELETE FROM app.members WHERE tenant_id=$1 AND id=$2", [
+        communityId,
+        memberId,
+      ]);
+      await c.query(
+        "DELETE FROM app.memberships WHERE tenant_id=$1 AND actor=$2",
+        [communityId, actor],
       );
     });
   }
