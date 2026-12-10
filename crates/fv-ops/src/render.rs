@@ -491,10 +491,11 @@ pub fn render(root: &Path, c: &Config) -> Result<()> {
     private_write(&dir.join("postgres/pgbackrest.conf"), pgbackrest.as_bytes())?;
     let mut api_env = serde_json::Map::new();
     for (key, value) in &e {
-        if key.starts_with("OBJECT_")
+        if PRESENCE_API_NAMES.contains(&key.as_str()) {
+            api_env.insert(key.clone(), json!(value.replace('$', "$$")));
+        } else if key.starts_with("OBJECT_")
             || key.starts_with("OTEL_")
             || key.starts_with("MEMBERS_")
-            || PRESENCE_API_NAMES.contains(&key.as_str())
             || matches!(
                 key.as_str(),
                 "TEAM_CONTENT_KEY" | "TEAM_XAI_MODEL" | "TEAM_XAI_API_KEY"
@@ -549,6 +550,7 @@ pub fn render(root: &Path, c: &Config) -> Result<()> {
     e.insert("BACKUP_S3_REGION".into(), c.backup.region.clone());
     let vault_admin = e.remove("VAULTWARDEN_ADMIN_TOKEN_HASH");
     let mut generated = e.clone();
+    generated.retain(|key, _| !PRESENCE_API_NAMES.contains(&key.as_str()));
     generated.insert("HASURA_JWT_CONFIG".into(), jwt.to_string());
     for (key, val) in images {
         generated.insert(format!("{}_IMAGE", key.to_uppercase()), val);
@@ -654,10 +656,10 @@ mod tests {
                 .map(|&name| {
                     (
                         name,
-                        if name == "PRESENCE_FACE_CLOCK_STAFF" {
-                            r#"{"fixture":"staff"}"#
-                        } else {
-                            "synthetic-fixture"
+                        match name {
+                            "PRESENCE_FACE_CLOCK_STAFF" => r#"{"fixture":"staff"}"#,
+                            "WIFI_SSID" => "synthetic-${FV_TEST_COMPOSE_VALUE:?required}",
+                            _ => "synthetic-fixture",
                         },
                     )
                 })
@@ -674,10 +676,15 @@ mod tests {
             let overlay: serde_json::Value = serde_json::from_slice(&fs::read(
                 root.join(".state/local/applications.compose.json"),
             )?)?;
+            let compose_env = fv_config::env_read(&root.join(".state/local.env"))?;
             for (name, value) in values {
                 for color in ["api-blue", "api-green"] {
-                    assert_eq!(overlay["services"][color]["environment"][name], value);
+                    assert_eq!(
+                        overlay["services"][color]["environment"][name],
+                        value.replace('$', "$$")
+                    );
                 }
+                assert!(!compose_env.contains_key(name));
                 assert!(
                     overlay["services"]["workers"]["environment"]
                         .get(name)
