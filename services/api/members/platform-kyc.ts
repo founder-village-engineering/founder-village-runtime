@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import { denied } from "../../../packages/auth/index.ts";
+import { applicationId } from "../../../packages/frontend-contracts/founder-village-app/index.ts";
 import { communityId } from "../../../packages/frontend-contracts/founder-village-app/members.ts";
+import { frontends } from "../../../packages/frontends/index.ts";
 import { platformAccess } from "./platform-store.ts";
 import { memberContext } from "./store.ts";
 
@@ -176,10 +178,12 @@ export async function memberKyc(
 
   const workflowId = process.env.MEMBERS_DIDIT_WORKFLOW_ID?.trim();
   if (!workflowId) denied(503);
+  const frontend = frontends.find((entry) => entry.id === applicationId);
+  if (!frontend) denied(503);
   const session = await didit("/session/", sessionPayload, {
     workflow_id: workflowId,
     vendor_data: `founder-village:${memberId}`,
-    callback: "https://foundervillage.xyz/kyc?returned=1",
+    callback: new URL("/kyc?returned=1", frontend.productionOrigin).href,
     callback_method: "both",
     language: "en",
   });

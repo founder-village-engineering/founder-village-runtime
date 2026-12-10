@@ -6,6 +6,7 @@ import type pg from "pg";
 import { secret, transaction } from "../packages/database/index.ts";
 import { applicationId } from "../packages/frontend-contracts/founder-village-app/index.ts";
 import { communityId } from "../packages/frontend-contracts/founder-village-app/members.ts";
+import { frontends } from "../packages/frontends/index.ts";
 
 export async function exercisePlatformRoutes(
   app: FastifyInstance,
@@ -87,6 +88,8 @@ export async function exercisePlatformRoutes(
   };
   const now = Date.now();
   let kycStarts = 0;
+  let providerStatus = "Not Started";
+  let callback: unknown;
   const connectionsInUse: number[] = [];
   const originalFetch = globalThis.fetch;
   const kycKey = process.env.MEMBERS_DIDIT_API_KEY;
@@ -101,6 +104,7 @@ export async function exercisePlatformRoutes(
     connectionsInUse.push(database.totalCount - database.idleCount);
     if (url.pathname === "/v3/session/") {
       ++kycStarts;
+      callback = JSON.parse(String(init?.body)).callback;
       return Response.json({
         session_id: kycStarts === 1 ? sessionId : `${sessionId}-replacement`,
         status: "Not Started",
@@ -108,7 +112,10 @@ export async function exercisePlatformRoutes(
       });
     }
     assert.equal(url.pathname, `/v3/session/${sessionId}/decision/`);
-    return Response.json({ status: "Approved", privateResult: "not returned" });
+    return Response.json({
+      status: providerStatus,
+      privateResult: "not returned",
+    });
   };
   try {
     await request(adminToken, "access", 403, undefined, "GET", randomUUID());
@@ -293,6 +300,10 @@ export async function exercisePlatformRoutes(
     assert.equal((await request(memberToken, "kyc", 200)).status, "required");
     const started = await request(memberToken, "kyc", 200, {});
     assert.equal(started.status, "not_started");
+    const frontend = frontends.find((entry) => entry.id === applicationId);
+    assert(frontend);
+    assert.equal(callback, `${frontend.productionOrigin}/kyc?returned=1`);
+    providerStatus = "Approved";
     const resumed = await request(memberToken, "kyc", 200, {});
     assert.equal(
       kycStarts,
