@@ -98,6 +98,12 @@ A scoped Hasura query for the cafe is:
 
 Select `founder-cafe` in the application header and use a cafe membership. A village token cannot gain cafe access by changing headers. There is no public Hasura admin proxy.
 
+### Founder Village operations
+
+The CRM, Members Atlas, and Banco de Horas APIs are under `/api/admin/founder-village/crm`, `/api/admin/founder-village/crm/atlas`, and `/api/admin/founder-village/banco` (also under `/v1`). They require the `founder-village-app` application, its community tenant, and an active Founder Village owner or administrator role. CRM photo objects use the private runtime object bucket.
+
+Set `PRESENCE_ONBOARDING_ORIGIN` to the trusted onboarding origin before issuing links. To enable Banco's legacy machine endpoints, configure independent `BANCO_BOT_KEY` and `BANCO_FACE_KEY` secrets and their respective comma-separated `BANCO_BOT_SLUGS` and `BANCO_FACE_SLUGS` allowlists. Omit these keys to leave machine access disabled. CRM face-clock retry requeues the failed entry for the worker; it does not synchronously call a machine endpoint.
+
 ## Verification
 
 Install [Gitleaks](https://github.com/gitleaks/gitleaks#getting-started) for the secret scans. In a checkout without custom Git hooks, enable the tracked pre-commit hook with `git config --local core.hooksPath .githooks`. If you already use a pre-commit hook, add `node scripts/security-scan.ts --staged` to it. See the [public repository security skill](.agents/skills/public-repo-security/SKILL.md) for review and incident steps.

@@ -71,8 +71,16 @@ export async function exerciseAtlasBancoSchema(
       granted,
       role === "migrator" ||
         (role === "api" &&
-          privilege === "SELECT" &&
-          relation !== "banco_auth_attempts"),
+          (privilege === "SELECT" ||
+            privilege === "INSERT" ||
+            (privilege === "UPDATE" &&
+              ![
+                "presence_atlas_audits",
+                "banco_audits",
+                "banco_auth_attempts",
+              ].includes(relation)) ||
+            (privilege === "DELETE" &&
+              ["presence_atlas_intros", "banco_entries"].includes(relation)))),
       `${role}: ${relation} ${privilege}`,
     );
   }
@@ -164,9 +172,10 @@ export async function exerciseAtlasBancoSchema(
     ] as const) {
       assert.deepEqual(await readAs(actor, tenant), { atlas: [], banco: [] });
     }
-    await assert.rejects(api.query("SELECT * FROM app.banco_auth_attempts"), {
-      code: "42501",
-    });
+    assert.equal(
+      (await api.query("SELECT * FROM app.banco_auth_attempts")).rowCount,
+      0,
+    );
     await assert.rejects(
       migration.query(
         `INSERT INTO app.presence_atlas_relationships

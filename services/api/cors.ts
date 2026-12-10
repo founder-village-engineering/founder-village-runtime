@@ -6,6 +6,7 @@ import {
 } from "../../packages/frontends/index.ts";
 
 const methods = new Set(["GET", "POST", "OPTIONS"]);
+const operationsMethods = new Set([...methods, "PATCH", "PUT", "DELETE"]);
 const headers = new Set([
   "authorization",
   "content-type",
@@ -38,6 +39,12 @@ export function installFrontendCors(app: FastifyInstance): void {
     const origin = request.headers.origin;
     if (!origin) return;
     if (request.method === "OPTIONS") {
+      const allowedMethods =
+        /^\/(?:v1\/)?api\/admin\/founder-village\/(?:crm|banco)(?:[/?]|$)/.test(
+          request.url,
+        )
+          ? operationsMethods
+          : methods;
       const requestedMethod = request.headers["access-control-request-method"];
       const requestedHeaders = String(
         request.headers["access-control-request-headers"] ?? "",
@@ -48,11 +55,15 @@ export function installFrontendCors(app: FastifyInstance): void {
       if (
         !registeredOrigin(origin, request.url) ||
         typeof requestedMethod !== "string" ||
-        !methods.has(requestedMethod.toUpperCase()) ||
+        !allowedMethods.has(requestedMethod.toUpperCase()) ||
         requestedHeaders.some((value) => !headers.has(value))
       )
         denied(403);
       apply(reply, origin, true);
+      reply.header(
+        "access-control-allow-methods",
+        [...allowedMethods].join(", "),
+      );
       await reply.code(204).send();
       return reply;
     }

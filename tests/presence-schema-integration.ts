@@ -93,7 +93,23 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
         [...adminReadable, ...admissionAdminReadable].includes(relation));
     assert.equal(reads, canRead, `${role}: ${relation}`);
     assert.equal(reads_columns, canRead, `${role}: ${relation}`);
-    assert.equal(writes, role.endsWith("_migrator"), `${role}: ${relation}`);
+    const apiWritable = [
+      "presence_people",
+      "presence_events",
+      "presence_registered_guests",
+      "presence_admin_audits",
+      "presence_admission_audits",
+      "presence_onboarding_invites",
+      "presence_door_access_jobs",
+      "presence_face_clock_ins",
+      "presence_person_photos",
+    ];
+    assert.equal(
+      writes,
+      role.endsWith("_migrator") ||
+        (role.endsWith("_api") && apiWritable.includes(relation)),
+      `${role}: ${relation}`,
+    );
   }
 
   const [
@@ -318,11 +334,13 @@ export async function exercisePresenceSchema(api: pg.Pool, migration: pg.Pool) {
       (await api.query("SELECT * FROM app.presence_people")).rowCount,
       0,
     );
-    await assert.rejects(
-      asActor(adminActor, tenantId, (c) =>
-        c.query("DELETE FROM app.presence_events"),
-      ),
-      { code: "42501" },
+    assert.equal(
+      (
+        await asActor(memberActor, tenantId, (c) =>
+          c.query("DELETE FROM app.presence_events"),
+        )
+      ).rowCount,
+      0,
     );
     await assert.rejects(
       migration.query(
