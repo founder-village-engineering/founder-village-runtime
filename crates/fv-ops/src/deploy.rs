@@ -55,9 +55,7 @@ pub fn promote_installed(root: &Path, c: &Config, revision: &str) -> Result<()> 
     super::backup::verify(root, c)?;
     let attempt = (|| -> Result<()> {
         switch_host(root, &cfg, Some(revision), &fs::read(candidate_path)?)?;
-        if candidate.vaultwarden_domain.is_some() {
-            super::render::render(root, &candidate)?;
-        }
+        super::render::render(root, &candidate)?;
         if c.vaultwarden_domain.is_none() && candidate.vaultwarden_domain.is_some() {
             super::vaultwarden::start(root, &candidate)?;
             if !candidate.backup.workstation() || super::backup::verify(root, &candidate).is_err() {
@@ -697,6 +695,13 @@ fn config_hash(root: &Path, c: &Config) -> Result<String> {
     }
     let mut b = serde_json::to_vec(c)?;
     b.extend(tree_hash(&source, &paths)?.as_bytes());
+    let overlay = root.join(format!(
+        ".state/{}/applications.compose.json",
+        c.environment
+    ));
+    if overlay.is_file() {
+        b.extend(digest(&fs::read(overlay)?).as_bytes());
+    }
     Ok(digest(&b))
 }
 fn tree_hash(root: &Path, paths: &[&str]) -> Result<String> {
@@ -858,6 +863,40 @@ mod tests {
                 .contains("regular files")
         );
         drop(socket);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn config_hash_tracks_rendered_compose_overlay_changes() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = fv_config::load(&source.join("config/local.json")).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("fv-config-hash-{}", fv_config::random_secret()));
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::create_dir_all(root.join("hasura")).unwrap();
+        fs::create_dir_all(root.join(".state/local")).unwrap();
+        fs::copy(
+            source.join("config/applications.json"),
+            root.join("config/applications.json"),
+        )
+        .unwrap();
+        fs::copy(
+            source.join("config/tools.lock.json"),
+            root.join("config/tools.lock.json"),
+        )
+        .unwrap();
+        fs::write(root.join("hasura/version"), b"1").unwrap();
+        let overlay = root.join(".state/local/applications.compose.json");
+        fs::write(&overlay, br#"{"services":{"workers":{"environment":{}}}}"#).unwrap();
+        let before = config_hash(&root, &config).unwrap();
+        assert_eq!(before, config_hash(&root, &config).unwrap());
+        fs::write(
+            &overlay,
+            br#"{"services":{"workers":{"environment":{"PRESENCE_CRON_ENABLED":"true"}}}}"#,
+        )
+        .unwrap();
+        let after = config_hash(&root, &config).unwrap();
+        assert_ne!(before, after);
         fs::remove_dir_all(root).unwrap();
     }
 }

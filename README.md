@@ -135,13 +135,15 @@ bin/fv backup restore-drill
 The runtime's `workers` service runs Presence for the existing member-platform
 community. Leave `PRESENCE_CRON_ENABLED` unset (or `false`) until the Presence
 data has been imported and the old Convex/Express schedulers have been disabled.
-Production catalog wiring and worker enablement are deferred to the cutover
-follow-up; do not add these settings to the production secret catalog yet.
-In an isolated environment, set `PRESENCE_CRON_ENABLED=true` and recreate the
-worker to enable daily checkout and expiry at 01:00 UTC. The worker picks up
-the latest missed slot on startup without replaying older slots.
+Roll out the renderer update before adding new Presence keys to the production
+catalog (Vaultwarden or the host secret catalog), because upgrades render the
+installed catalog with the serving release first. At cutover, set
+`PRESENCE_CRON_ENABLED=true` in the approved secret store and re-apply the
+runtime release so the worker is recreated with the updated overlay; the daily
+checkout and expiry job runs at 01:00 UTC and picks up the latest missed slot
+on startup without replaying older slots.
 
-For isolated testing, the worker accepts these optional integration settings:
+Provide optional worker integration settings via the approved secret store:
 `PRESENCE_LUMA_API_KEY` (the membership calendar) and the wanted
 `LUMA_TIER_NOMADIC`, `LUMA_TIER_RESIDENCE`, and `LUMA_TIER_FELLOW` for grants;
 `BANCO_FACE_KEY` for Banco delivery; and `AUTH_RESEND_KEY` (or `RESEND_API_KEY`)
@@ -150,8 +152,9 @@ bounded batches between nightly runs. Door changes stay pending until the door
 bridge acknowledges them through the Presence API; the worker does not call the
 physical door directly.
 
-For rollback, disable the runtime flag and let the worker stop before
-re-enabling the previous scheduler. Do not schedule both systems.
+For rollback, remove `PRESENCE_CRON_ENABLED` (or set it to `false`), re-apply
+the runtime release, and let the worker stop before re-enabling the previous
+scheduler. Do not schedule both systems.
 
 Run `npm run production:bootstrap -- apply` on the deployment runner to generate its private configuration, install the signed runtime, protect SSH through Cloudflare Tunnel and publish Founder Village App on all four production origins. The same command resumes an interrupted deployment. [Production preflight and binding handoff](docs/runbooks/PRODUCTION.md#resume-a-release-blocked-at-preflight)
 
