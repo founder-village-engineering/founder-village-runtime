@@ -18,6 +18,7 @@ import {
 import { registerAdmissionRoutes } from "./crm-admission.ts";
 import { registerCrmPhotos } from "./crm-photos.ts";
 import { retryBancoFaceClock } from "./banco.ts";
+import { lockPresenceWrites, normalizePhone } from "./presence/store.ts";
 
 export const crmBase = adminBase + "/crm";
 const kind = z.enum(["member", "staff", "guest", "unknown"]);
@@ -405,8 +406,9 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
     const { id } = idParam.parse(req.params);
     const { targetId } = z.object({ targetId: z.uuid() }).parse(req.body);
     if (id === targetId) denied(400);
+    await lockPresenceWrites(ctx.c);
     const { rows } = await ctx.c.query(
-      "SELECT id,kind,active,member_id FROM app.presence_people WHERE tenant_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
+      "SELECT id,kind,active,member_id,facial_id FROM app.presence_people WHERE tenant_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
       [tenantId, [id, targetId]],
     );
     const source = found(rows.find((row) => row.id === id));
@@ -423,11 +425,6 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
       "UPDATE app.presence_events SET person_id=$3 WHERE tenant_id=$1 AND person_id=$2",
       [tenantId, id, targetId],
     );
-    await ctx.c.query(
-      "UPDATE app.presence_people SET active=false,updated_at=now() WHERE tenant_id=$1 AND id=$2",
-      [tenantId, id],
-    );
-    await crmAudit(ctx, "person_link", id, ["personId", "active"]);
     for (const relation of [
       "presence_person_emails",
       "presence_person_facial_ids",
@@ -437,6 +434,19 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
         [tenantId, id, targetId],
       );
     }
+    if (source.facial_id !== null && source.facial_id !== target.facial_id)
+      await ctx.c.query(
+        `INSERT INTO app.presence_person_facial_ids(id,tenant_id,person_id,facial_id)
+        SELECT gen_random_uuid(),$1,$2,$3
+        WHERE NOT EXISTS (SELECT 1 FROM app.presence_person_facial_ids
+          WHERE tenant_id=$1 AND person_id=$2 AND facial_id=$3)`,
+        [tenantId, targetId, source.facial_id],
+      );
+    await ctx.c.query(
+      "UPDATE app.presence_people SET active=false,facial_id=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",
+      [tenantId, id],
+    );
+    await crmAudit(ctx, "person_link", id, ["personId", "active", "facialId"]);
     return { person: await directoryPerson(ctx.c, targetId) };
   });
   route("GET", "/guests", async ({ c }, req) => {
@@ -488,12 +498,29 @@ export function registerCrmRoutes(app: FastifyInstance, db: pg.Pool) {
         )
       ).rows[0],
     );
-    if (input.firstName !== undefined || input.lastName !== undefined) {
-      const name = `${guest.firstName} ${guest.lastName}`.trim();
+    const name =
+      input.firstName !== undefined || input.lastName !== undefined
+        ? `${guest.firstName} ${guest.lastName}`.trim()
+        : null;
+    const email = input.email === undefined ? null : guest.email;
+    const phoneChanged = input.whatsapp !== undefined;
+    const phone = guest.whatsapp || null;
+    if (name !== null || email !== null || phoneChanged) {
       const { rowCount } = await ctx.c.query(
-        `UPDATE app.presence_people SET name=$3,full_name=$3,name_key=lower($3),updated_at=now()
+        `UPDATE app.presence_people SET
+        name=COALESCE($3,name),full_name=COALESCE($3,full_name),name_key=COALESCE(lower($3),name_key),
+        email=COALESCE($4,email),phone=CASE WHEN $5 THEN $6 ELSE phone END,
+        phone_e164=CASE WHEN $5 THEN $7 ELSE phone_e164 END,updated_at=now()
         WHERE tenant_id=$1 AND id=$2 AND kind='guest'`,
-        [tenantId, guest.personId, name],
+        [
+          tenantId,
+          guest.personId,
+          name,
+          email,
+          phoneChanged,
+          phone,
+          phoneChanged ? normalizePhone(phone) : null,
+        ],
       );
       if (!rowCount) denied(404);
     }

@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import type { FastifyInstance, InjectOptions } from "fastify";
+import Fastify, { type FastifyInstance, type InjectOptions } from "fastify";
 import type pg from "pg";
-import { localToken, oidcActor } from "../packages/auth/index.ts";
+import { hash, localToken, oidcActor } from "../packages/auth/index.ts";
 import { secret, transaction } from "../packages/database/index.ts";
 import { applicationId } from "../packages/frontend-contracts/founder-village-app/index.ts";
 import { adminBase, tenantId } from "../services/api/operations.ts";
+import { registerHouse } from "../services/api/presence/house.ts";
+import { registerOnboarding } from "../services/api/presence/onboarding.ts";
 
 export async function exerciseOperations(
   app: FastifyInstance,
+  api: pg.Pool,
   migration: pg.Pool,
 ) {
   const [owner, member, otherTenant, otherPerson, company] = [
@@ -62,6 +65,16 @@ export async function exerciseOperations(
     Object.keys(settings).map((key) => [key, process.env[key]]),
   );
   Object.assign(process.env, settings);
+  const presence = Fastify();
+  const houseKey = randomUUID();
+  registerHouse(presence, api, {
+    origin: settings.PRESENCE_ONBOARDING_ORIGIN,
+    key: houseKey,
+  });
+  registerOnboarding(presence, api, {
+    origin: settings.PRESENCE_ONBOARDING_ORIGIN,
+    secret: randomBytes(32).toString("hex"),
+  });
   const personIds: string[] = [];
   const faceClock = randomUUID();
   try {
@@ -175,6 +188,40 @@ export async function exerciseOperations(
     });
     assert.deepEqual(updated.person.emailAliases, []);
     assert.deepEqual(updated.person.facialAliases, []);
+    const { person: linkTarget } = await call("POST", crm + "/people", 201, {
+      name: "Synthetic link target",
+      kind: "member",
+    });
+    personIds.push(linkTarget.id);
+    const placeholderFace = randomUUID();
+    const { person: placeholder } = await call("POST", crm + "/people", 201, {
+      name: "Synthetic placeholder",
+      kind: "unknown",
+      facialId: placeholderFace,
+    });
+    personIds.push(placeholder.id);
+    await call("POST", crm + `/people/${placeholder.id}/link`, 200, {
+      targetId: linkTarget.id,
+    });
+    assert.deepEqual(
+      (
+        await migration.query(
+          "SELECT active,facial_id FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [tenantId, placeholder.id],
+        )
+      ).rows,
+      [{ active: false, facial_id: null }],
+    );
+    const doorEvent = await presence.inject({
+      method: "POST",
+      url: "/api/events",
+      headers: { authorization: `Bearer ${houseKey}` },
+      payload: { facial_id: placeholderFace, type: "entry" },
+    });
+    assert.equal(doorEvent.statusCode, 200, doorEvent.body);
+    const recorded = doorEvent.json();
+    if (recorded.unknown_person) personIds.push(recorded.event.person_id);
+    assert.equal(recorded.event.person_id, linkTarget.id);
     const photoUrl = crm + "/people/" + person.id + "/photo";
     for (const version of [1, 2]) {
       const uploaded = await app.inject({
@@ -356,6 +403,41 @@ export async function exerciseOperations(
         (candidate: { id: string }) => candidate.id === guest.id,
       ),
     );
+    await migration.query(
+      "UPDATE app.presence_people SET phone='+12025550101',phone_e164='+12025550101' WHERE tenant_id=$1 AND id=$2",
+      [tenantId, guest.id],
+    );
+    const guestContacts = async () =>
+      (
+        await migration.query(
+          "SELECT name,full_name,email,phone,phone_e164 FROM app.presence_people WHERE tenant_id=$1 AND id=$2",
+          [tenantId, guest.id],
+        )
+      ).rows[0];
+    await call("PATCH", crm + "/guests/" + registration, 200, {
+      email: "Corrected@example.test",
+    });
+    assert.deepEqual(await guestContacts(), {
+      name: "Synthetic Corrected",
+      full_name: "Synthetic Corrected",
+      email: "corrected@example.test",
+      phone: "+12025550101",
+      phone_e164: "+12025550101",
+    });
+    await call("PATCH", crm + "/guests/" + registration, 200, {
+      whatsapp: "+1 (202) 555-0101",
+    });
+    assert.equal((await guestContacts()).phone_e164, "+12025550101");
+    await call("PATCH", crm + "/guests/" + registration, 200, {
+      whatsapp: "+12025550102",
+    });
+    assert.deepEqual(await guestContacts(), {
+      name: "Synthetic Corrected",
+      full_name: "Synthetic Corrected",
+      email: "corrected@example.test",
+      phone: "+12025550102",
+      phone_e164: "+12025550102",
+    });
     const { row: guestEntry } = await call("POST", crm + "/checkin", 200, {
       personId: guest.id,
       type: "in",
@@ -435,7 +517,49 @@ export async function exerciseOperations(
     assert.equal(typeof listed.startsAt, "number");
     personIds.push(admit.id);
     assert.equal(new URL(url).pathname.split("/")[1], "onboarding");
-    await call(
+    const tokenOf = (url: string) => new URL(url).pathname.split("/")[2]!;
+    const onboard = (action: string, token: string, cookie?: string) =>
+      presence.inject({
+        method: "POST",
+        url: "/api/onboarding",
+        headers: {
+          host: new URL(settings.PRESENCE_ONBOARDING_ORIGIN).host,
+          origin: settings.PRESENCE_ONBOARDING_ORIGIN,
+          ...(cookie ? { cookie } : {}),
+        },
+        payload: { action, token },
+      });
+    const startOnboarding = async (token: string) => {
+      const started = await onboard("start", token);
+      assert.equal(started.statusCode, 200, started.body);
+      const cookie = String(started.headers["set-cookie"]).split(";", 1)[0];
+      assert.equal(
+        (await onboard("view", token, cookie)).json().state,
+        "active",
+      );
+      return cookie;
+    };
+    const replacementFor = async (source: string) => {
+      const token = [randomBytes(32), randomBytes(32)]
+        .map((part) => part.toString("base64url"))
+        .join(".");
+      const result = await migration.query(
+        `INSERT INTO app.presence_onboarding_replacement_invites
+         (id,tenant_id,source_invite_id,source_token_hash,token_hash,expires_at)
+         SELECT gen_random_uuid(),tenant_id,id,token_hash,$4,now()+interval '1 day'
+         FROM app.presence_onboarding_invites WHERE tenant_id=$1 AND person_id=$2 AND token_hash=$3`,
+        [tenantId, admit.id, hash(source), hash(token)],
+      );
+      assert.equal(result.rowCount, 1);
+      return token;
+    };
+    const initial = tokenOf(url);
+    const initialCookie = await startOnboarding(initial);
+    const unusedReplacement = await replacementFor(initial);
+    assert.deepEqual((await onboard("view", unusedReplacement)).json(), {
+      state: "start",
+    });
+    const reset = await call(
       "POST",
       crm + `/memberships/${admit.id}/onboarding-reset`,
       200,
@@ -450,6 +574,28 @@ export async function exerciseOperations(
       ).rows,
       [{ current: false }, { current: true }],
     );
+    assert.deepEqual((await onboard("view", initial, initialCookie)).json(), {
+      state: "invalid",
+    });
+    assert.equal((await onboard("start", unusedReplacement)).statusCode, 404);
+    const resetToken = tokenOf(reset.url);
+    assert.deepEqual((await onboard("view", resetToken)).json(), {
+      state: "start",
+    });
+    const activeReplacement = await replacementFor(resetToken);
+    const replacementCookie = await startOnboarding(activeReplacement);
+    const regenerated = await call(
+      "POST",
+      crm + `/memberships/${admit.id}/onboarding-link`,
+      200,
+      {},
+    );
+    assert.equal((await onboard("start", resetToken)).statusCode, 404);
+    assert.deepEqual(
+      (await onboard("view", activeReplacement, replacementCookie)).json(),
+      { state: "invalid" },
+    );
+    await startOnboarding(tokenOf(regenerated.url));
     images.set("/test-selfies/synthetic-review", image);
     await migration.query(
       "UPDATE app.presence_people SET admission_status='photo_review',selfie_object_key='synthetic-review' WHERE tenant_id=$1 AND id=$2",
@@ -657,6 +803,7 @@ export async function exerciseOperations(
       ].map((action) => [action, ownerActor]),
     );
   } finally {
+    await presence.close();
     storage.close();
     for (const [key, value] of Object.entries(original))
       if (value === undefined) delete process.env[key];
@@ -688,8 +835,14 @@ export async function exerciseOperations(
           [tenantId, owner],
         );
       }
+      await c.query(
+        `DELETE FROM app.presence_onboarding_replacement_invites r USING app.presence_onboarding_invites i
+         WHERE (r.tenant_id,r.source_invite_id)=(i.tenant_id,i.id) AND i.tenant_id=$1 AND i.person_id=ANY($2::uuid[])`,
+        [tenantId, personIds],
+      );
       for (const table of [
         "presence_events",
+        "presence_person_facial_ids",
         "presence_door_access_jobs",
         "presence_onboarding_invites",
         "presence_registered_guests",

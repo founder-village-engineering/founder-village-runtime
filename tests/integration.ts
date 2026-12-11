@@ -105,7 +105,11 @@ try {
     proof.push(
       "Members Atlas and Banco de Horas migration replay, tenant isolation and restricted role grants",
     );
-    await exerciseOperations(app, platformMigration);
+    await exerciseOperations(
+      app,
+      namespaces[primaryApplicationId]!,
+      platformMigration,
+    );
     proof.push(
       "CRM audit and history, Atlas explicit matching, Banco machine keys and transactional clocks",
     );

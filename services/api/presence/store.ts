@@ -7,6 +7,12 @@ export const presenceTenant = communityId;
 export const frontDoor = "front-door";
 type Scope = "house" | "haus" | "door" | "stripe" | "visit" | "onboarding";
 
+export async function lockPresenceWrites(client: pg.PoolClient) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+    `presence:${presenceTenant}`,
+  ]);
+}
+
 export function presenceContext<T>(
   db: pg.Pool,
   scope: Scope,
@@ -19,11 +25,7 @@ export function presenceContext<T>(
       "SELECT set_config('fv.tenant',$1,true),set_config('fv.presence_route',$2,true),set_config('fv.actor',$3,true)",
       [presenceTenant, scope, actor],
     );
-    if (write)
-      await client.query(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-        [`presence:${presenceTenant}`],
-      );
+    if (write) await lockPresenceWrites(client);
     return run(client);
   });
 }

@@ -54,12 +54,12 @@ async function loadInvite(c: pg.PoolClient, hash: string) {
       `WITH invites AS (
        SELECT id AS invite_id,id AS source_invite_id,token_hash AS source_token_hash,
          false AS replacement,person_id,expires_at,used_at,send_lease_until
-       FROM app.presence_onboarding_invites WHERE tenant_id=$1 AND token_hash=$2
+       FROM app.presence_onboarding_invites WHERE tenant_id=$1 AND token_hash=$2 AND revoked_at IS NULL
        UNION ALL
        SELECT r.id,i.id,i.token_hash,true,i.person_id,r.expires_at,r.used_at,i.send_lease_until
        FROM app.presence_onboarding_replacement_invites r JOIN app.presence_onboarding_invites i
          ON (i.tenant_id,i.id,i.token_hash)=(r.tenant_id,r.source_invite_id,r.source_token_hash)
-       WHERE r.tenant_id=$1 AND r.token_hash=$2
+       WHERE r.tenant_id=$1 AND r.token_hash=$2 AND i.revoked_at IS NULL
      )
      SELECT p.*,i.invite_id,i.source_invite_id,i.source_token_hash,i.replacement,i.expires_at,i.used_at,i.send_lease_until
      FROM invites i JOIN app.presence_people p ON p.tenant_id=$1 AND i.person_id=p.id LIMIT 2`,
