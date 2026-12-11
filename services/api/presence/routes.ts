@@ -42,6 +42,18 @@ export function registerPresenceRoutes(app: FastifyInstance, db: pg.Pool) {
     origin.origin !== origin.href.slice(0, -1)
   )
     throw new Error("PRESENCE_ORIGIN must be one HTTPS origin");
+  const onboardingOrigin = new URL(
+    process.env.PRESENCE_ONBOARDING_ORIGIN ?? origin.origin,
+  );
+  const allowLocalHttp =
+    process.env.FV_ENV === "local" &&
+    onboardingOrigin.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(onboardingOrigin.hostname);
+  if (
+    (onboardingOrigin.protocol !== "https:" && !allowLocalHttp) ||
+    onboardingOrigin.origin !== onboardingOrigin.href.slice(0, -1)
+  )
+    throw new Error("PRESENCE_ONBOARDING_ORIGIN must be one HTTPS origin");
   const sessionKey = optionalSecret("PRESENCE_SESSION_SECRET");
   const mailKey = optionalSecret("RESEND_API_KEY");
   const clockStaff = faceClockStaff(
@@ -78,7 +90,7 @@ export function registerPresenceRoutes(app: FastifyInstance, db: pg.Pool) {
     ),
   });
   registerOnboarding(app, db, {
-    origin: origin.origin,
+    origin: onboardingOrigin.origin,
     secret: sessionKey,
     wifiSsid: process.env.WIFI_SSID?.trim(),
     privateBucket: process.env.PRESENCE_ONBOARDING_SELFIE_BUCKET,
